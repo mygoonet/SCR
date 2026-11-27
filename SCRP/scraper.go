@@ -148,15 +148,20 @@ func initSession(ctx context.Context, cfg Config) error {
 	// их запросы висят ~135с до TCP-таймаута Chrome и не дают window.load
 	// на /carrier уложиться в бюджет Navigate (timeoutSec+90 = 120с).
 	// Blocked-запрос отваливается мгновенно и load не задерживает.
-	chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+	if err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
 		if err := network.Enable().Do(ctx); err != nil {
 			return err
 		}
+		// Block:true обязателен: без него Chrome 152 матчит паттерн, но не блокирует.
+		// URLPattern — абсолютный синтаксис (https://urlpattern.spec.whatwg.org/).
 		return network.SetBlockedURLs().WithURLPatterns([]*network.BlockPattern{
-			{URLPattern: "*sentry.kontur.host*"},
-			{URLPattern: "*tp.kontur.ru*"},
+			{URLPattern: "*://sentry.kontur.host/*", Block: true},
+			{URLPattern: "*://tp.kontur.ru/*", Block: true},
+			{URLPattern: "*://ntf.kontur.ru/*", Block: true},
 		}).Do(ctx)
-	}))
+	})); err != nil {
+		log.Printf("initSession: SetBlockedURLs: %v", err)
+	}
 
 	if err := NavigateToLogin(ctx); err != nil {
 		return fmt.Errorf("navigate: %w", err)
