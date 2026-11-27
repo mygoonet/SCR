@@ -143,6 +143,21 @@ func initSession(ctx context.Context, cfg Config) error {
 		return network.SetCacheDisabled(true).Do(ctx)
 	}))
 
+	// Блокируем аналитику/поддержку Kontur (136s load /carrier на VPS 2026-11-27):
+	// когда sentry.kontur.host / tp.kontur.ru недоступны (маршрут до 46.17.203.0/24),
+	// их запросы висят ~135с до TCP-таймаута Chrome и не дают window.load
+	// на /carrier уложиться в бюджет Navigate (timeoutSec+90 = 120с).
+	// Blocked-запрос отваливается мгновенно и load не задерживает.
+	chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+		if err := network.Enable().Do(ctx); err != nil {
+			return err
+		}
+		return network.SetBlockedURLs().WithURLPatterns([]*network.BlockPattern{
+			{URLPattern: "*sentry.kontur.host*"},
+			{URLPattern: "*tp.kontur.ru*"},
+		}).Do(ctx)
+	}))
+
 	if err := NavigateToLogin(ctx); err != nil {
 		return fmt.Errorf("navigate: %w", err)
 	}

@@ -916,6 +916,16 @@ func MonitorAPI(browser *Browser, cfg Config, tel *TelegramClient, cmdCh <-chan 
 				)
 			}
 
+			// Три ошибки подряд — перезапуск сессии (тот же механизм, что
+			// профилактический 24h): зависшую навигацию/рендер переживает
+			// только новая сессия с новым captureState.
+			if fetchFails >= 3 {
+				if err := restartSession(fmt.Sprintf("%d consecutive fetch fails", fetchFails)); err != nil {
+					log.Printf("MonitorAPI: restart after fetch fails failed: %v", err)
+				}
+				fetchFails = 0
+			}
+
 			return
 		}
 
