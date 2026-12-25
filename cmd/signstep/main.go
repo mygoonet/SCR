@@ -38,8 +38,141 @@ const reactClickDef = `function reactClick(el){
 	el.dispatchEvent(new MouseEvent('click',o));
 }`
 
+// signstepHeadless — новый headless: в классическом расширения не загружаются.
+func signstepHeadless() chromedp.ExecAllocatorOption {
+	return chromedp.Flag("headless", "new")
+}
+
+// modalSearchJS — корень поиска: видимая модалка, иначе весь документ. Спиннер в
+// модалке не должен мешать: ищем и в модалке, и в документе.
+const modalRootJS = `(function(){
+	var ms=document.querySelectorAll('[data-tid="modal-container"],[role="dialog"],[role="alertdialog"]');
+	for(var i=0;i<ms.length;i++){var r=ms[i].getBoundingClientRect(); if(r.width>0&&r.height>0) return ms[i];}
+	return document.body;
+})()`
+
+// dumpModalTids — печатает все data-tid/data-testid внутри видимой модалки: по ним и
+// подбираются селекторы, когда известного data-tid нет (в прошлый раз весь шаг 4-6
+// дал NO_CARD / NOT_FOUND / NO_ITEM / NO_BUTTON).
+func dumpModalTids(ctx context.Context, tag string) {
+	fmt.Printf("%s: %s\n", tag, evalStr(ctx, `(function(){
+		var m=`+modalRootJS+`;
+		if(!m) return 'NO_MODAL';
+		var out=[];
+		var nodes=m.querySelectorAll('[data-tid],[data-testid],button,[role="button"],input');
+		for(var i=0;i<nodes.length&&out.length<70;i++){var e=nodes[i];
+			out.push((e.getAttribute('data-tid')||e.getAttribute('data-testid')||'-')+'/'+e.tagName+'/'+
+				String(e.disabled===true)+'/'+String(e.getAttribute('role')||'-')+'/'+
+				(e.innerText||'').replace(/\s+/g,' ').trim().slice(0,40));
+		}
+		return out.join(' | ');
+	})()`))
+}
+
+// jsClickText кликает в видимой модалке по тексту кнопки (синтетические события +
+// el.click()). mode: "synth", "native", "both".
+func jsClickText(ctx context.Context, text, mode string) string {
+	return evalStr(ctx, reactClickDef+`(function(txt,mode){
+		var m=`+modalRootJS+`;
+		if(!m) return 'NO_MODAL';
+		var all=m.querySelectorAll('*'),cand=[];
+		for(var i=0;i<all.length;i++){var e=all[i];
+			if((e.innerText||'').replace(/\s+/g,' ').trim()===txt) cand.push(e);
+		}
+		if(!cand.length) return 'NOT_FOUND';
+		var b=cand[0];
+		for(var i=1;i<cand.length;i++){ if(b.contains(cand[i])) b=cand[i]; }
+		var target=(b.closest&&b.closest('button,[role="button"],a'))||b;
+		if(target.disabled) return 'DISABLED';
+		target.scrollIntoView({block:'center'});
+		if(mode!=='native') reactClick(target);
+		if(mode!=='synth') target.click();
+		return 'CLICKED '+target.tagName+' tid='+(target.getAttribute('data-tid')||target.getAttribute('data-testid')||'-')+
+			' txt='+(target.innerText||'').replace(/\s+/g,' ').trim().slice(0,40);
+	})('`+text+`','`+mode+`')`)
+}
+
+// clickCertCard — выбирает сертификат в модалке: самый вложенный элемент с текстом
+// «Действует до» -> ближайший кликабельный предок -> радио/строка.
+func clickCertCard(ctx context.Context) string {
+	return evalStr(ctx, reactClickDef+`(function(){
+		var m=`+modalRootJS+`;
+		if(!m) return 'NO_MODAL';
+		var all=m.querySelectorAll('*'),best=null;
+		for(var i=0;i<all.length;i++){var e=all[i];
+			if((e.textContent||'').indexOf('Действует до')!==-1){ if(!best||best.contains(e)) best=e; }
+		}
+		if(!best) return 'NO_TEXT';
+		var row=(best.closest&&best.closest('[data-tid],[data-testid],label,li,[role="radio"]'))||best;
+		var inp=row.querySelector('input,button,[role="radio"]');
+		var target=inp||row;
+		target.scrollIntoView({block:'center'});
+		reactClick(target);
+		if(target.click) target.click();
+		return 'CLICKED '+target.tagName+' tid='+(target.getAttribute('data-tid')||target.getAttribute('data-testid')||'-')+
+			' row='+(row.getAttribute('data-tid')||row.getAttribute('data-testid')||row.tagName)+
+			' txt='+(row.innerText||'').replace(/\s+/g,' ').trim().slice(0,80);
+	})()`)
+}
+
+// shot — скриншот всей страницы в каталог скриншотов.
+func shot(ctx context.Context, dir, name string) {
+	var buf []byte
+	if err := chromedp.Run(ctx, chromedp.FullScreenshot(&buf, 80)); err != nil {
+		log.Printf("скриншот %s: %v", name, err)
+		return
+	}
+	p := fmt.Sprintf("%s/%s.png", dir, name)
+	if err := os.WriteFile(p, buf, 0o644); err != nil {
+		log.Printf("скриншот %s: %v", p, err)
+		return
+	}
+	log.Println("скриншот:", p)
+}
+
 func jsQuote(s string) string {
 	return `"` + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), `"`, `\"`) + `"`
+}
+
+// signJS — клик по «Подписать»: input.dispatchMouseEvent на VPS подвешивает CDP-канал,
+// поэтому клик в JS (работает и в headless, и на Xvfb).
+const signJS = `(function(mode){
+	var f=document.querySelector('[data-tid="SidePageFooter__root"]');
+	if(!f) return 'NO_FOOTER';
+	var s=f.querySelector('[data-tid="Sign"]');
+	var b=s?(s.tagName==='BUTTON'?s:(s.querySelector('button')||s)):null;
+	if(!b) return 'NO_BTN';
+	var r=b.getBoundingClientRect();
+	if(r.width===0||r.height===0) return 'ZERO';
+	b.scrollIntoView({block:'center'});
+	var x=r.left+r.width/2, y=r.top+r.height/2;
+	var o={bubbles:true,cancelable:true,clientX:x,clientY:y,button:0,view:window};
+	if(mode==='synth'){
+		b.dispatchEvent(new PointerEvent('pointerover',o));
+		b.dispatchEvent(new PointerEvent('pointerenter',o));
+		b.dispatchEvent(new PointerEvent('pointerdown',o));
+		b.dispatchEvent(new MouseEvent('mousedown',o));
+		b.dispatchEvent(new PointerEvent('pointerup',o));
+		b.dispatchEvent(new MouseEvent('mouseup',o));
+		b.dispatchEvent(new MouseEvent('click',o));
+	} else {
+		b.click();
+	}
+	return 'CLICKED-'+mode+' '+(b.tagName||'')+' '+(b.innerText||'').replace(/\s+/g,' ').trim().slice(0,40);
+})`
+
+// clickSignJS кликает «Подписать» в сайдпейдже и возвращает 'CLICKED…' либо "".
+func clickSignJS(ctx context.Context, mode string) string {
+	script := signJS + "('" + mode + "')"
+	for i := 0; i < 10; i++ {
+		var raw string
+		chromedp.Run(ctx, chromedp.Evaluate(script, &raw))
+		if strings.HasPrefix(raw, "CLICKED") {
+			return raw
+		}
+		chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond))
+	}
+	return ""
 }
 
 func waitJS(ctx context.Context, cond string, timeout time.Duration) error {
@@ -89,12 +222,20 @@ func main() {
 
 	opts := []chromedp.ExecAllocatorOption{
 		chromedp.ExecPath(chromePath), chromedp.NoFirstRun, chromedp.NoDefaultBrowserCheck,
-		chromedp.Headless, chromedp.Flag("disable-gpu", true), chromedp.Flag("no-sandbox", true),
+		signstepHeadless(), chromedp.Flag("disable-gpu", true), chromedp.Flag("no-sandbox", true),
 		chromedp.Flag("disable-dev-shm-usage", true), chromedp.Flag("disable-background-networking", true),
 		chromedp.Flag("disable-sync", true), chromedp.Flag("enable-automation", true),
 		chromedp.Flag("password-store", "basic"), chromedp.Flag("use-mock-keychain", true),
 		chromedp.Flag("window-size", "1920,1080"), chromedp.Flag("user-data-dir", userDataDir),
 		chromedp.Flag("disk-cache-size", "0"),
+		chromedp.Flag("enable-extensions", true),
+	}
+	// EXT_PATH — распакованное расширение Контур.Плагина из профиля: на хосте VPS
+	// браузер не поднимает расширение из user-data-dir, и виджет крипто не видит
+	// плагин (модалка «Установите Контур.Плагин»). id расширения совпадает,
+	// потому что в его manifest.json есть поле key.
+	if ext := os.Getenv("EXT_PATH"); ext != "" {
+		opts = append(opts, chromedp.Flag("load-extension", ext))
 	}
 	allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(), opts...)
 	defer cancelAlloc()
@@ -288,43 +429,74 @@ func main() {
 	if err := waitJS(ctx, `document.querySelector('[data-tid="SidePageFooter__root"] [data-tid="Sign"]') !== null`, 20*time.Second); err != nil {
 		log.Fatalf("sidepage: %v", err)
 	}
-	// клик реальной мышью
-	var pos struct {
-		Ok bool    `json:"ok"`
-		X  float64 `json:"x"`
-		Y  float64 `json:"y"`
-	}
-	for i := 0; i < 20; i++ {
-		var raw string
-		chromedp.Run(ctx, chromedp.Evaluate(`(function(){
-			var f=document.querySelector('[data-tid="SidePageFooter__root"]');
-			if(!f) return '{"ok":false}';
-			var s=f.querySelector('[data-tid="Sign"]');
-			var b=s?(s.tagName==='BUTTON'?s:(s.querySelector('button')||s)):null;
-			if(!b) return '{"ok":false}';
-			var r=b.getBoundingClientRect();
-			if(r.width===0||r.height===0) return '{"ok":false}';
-			return JSON.stringify({ok:true,x:r.left+r.width/2,y:r.top+r.height/2});
-		})()`, &raw))
-		if strings.Contains(raw, `"ok":true`) {
-			fmt.Sscanf(raw, `{"ok":true,"x":%f,"y":%f}`, &pos.X, &pos.Y)
-			pos.Ok = true
-			break
-		}
-		chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond))
-	}
-	if !pos.Ok {
+	// Клик в JS: на VPS input.dispatchMouseEvent (chromedp.MouseClickXY) подвешивает
+	// CDP-канал — процесс висит без единой строки лога.
+	certSel := `document.querySelector("[data-testid^=\"certifcateCard_\"]") !== null || /Действует до/.test(document.body.innerText)`
+	clicked := clickSignJS(ctx, "synth")
+	if clicked == "" {
+		fmt.Println("body:", evalStr(ctx, `(document.body? (document.body.innerText||'').replace(/\s+/g,' ').trim().slice(0,600) : 'NO BODY')`))
 		log.Fatal("кнопка «Подписать» не найдена")
 	}
-	chromedp.Run(ctx, chromedp.MouseClickXY(pos.X, pos.Y))
-	log.Println("=== 3. «Подписать» в SidePage")
+	log.Println("=== 3. «Подписать» в SidePage:", clicked)
+	if err := waitJS(ctx, certSel, 20*time.Second); err != nil {
+		// повтор только если окно не открылось и кнопка всё ещё кликабельна
+		if again := clickSignJS(ctx, "native"); again != "" {
+			log.Println("native-клик:", again)
+			if err := waitJS(ctx, certSel, 20*time.Second); err != nil {
+				log.Printf("модалка сертификата так и не появилась: %v", err)
+			}
+		}
+	}
 
 	certOK := true
-	if err := waitJS(ctx, `document.querySelector("[data-testid^=\"certifcateCard_\"]") !== null || /Действует до/.test(document.body.innerText)`, 150*time.Second); err != nil {
+	shotsDir := os.Getenv("SCREENSHOT_DIR")
+	if shotsDir == "" {
+		shotsDir = "/tmp"
+	}
+	os.MkdirAll(shotsDir, 0o755)
+	if err := waitJS(ctx, `document.querySelector("[data-testid^=\"certifcateCard_\"]") !== null || /Действует до/.test(document.body.innerText)`, 60*time.Second); err != nil {
 		fmt.Println("page:", evalStr(ctx, `(document.title||'')+' | '+(location.href||'')`))
 		fmt.Println("body:", evalStr(ctx, `(document.body? (document.body.innerText||'').replace(/\s+/g,' ').trim().slice(0,1200) : 'NO BODY')`))
 		log.Printf("WARN cert modal: %v", err)
 		certOK = false
+	}
+	// CERTADD=1 — плагин не найден, идём по ссылке «добавьте новый сертификат»
+	// (Kontur позволяет сертификат, который можно использовать без плагина) и
+	// печатаем, что виджет просит дальше.
+	if !certOK && os.Getenv("CERTADD") == "1" {
+		fmt.Println("кнопки модалки:", evalStr(ctx, `(function(){
+			var out=[],seen={},vis=function(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0;};
+			var els=document.querySelectorAll('[role="dialog"] a,[role="dialog"] button,[data-tid="modal-container"] a,[data-tid="modal-container"] button,[role="dialog"] [role="button"]');
+			for(var i=0;i<els.length;i++){var e=els[i];if(!vis(e))continue;
+				var t=(e.innerText||'').replace(/\s+/g,' ').trim();if(!t||t.length>120)continue;
+				if(seen[t])continue;seen[t]=1;
+				out.push('<'+e.tagName.toLowerCase()+'> '+(e.getAttribute('data-tid')||e.getAttribute('data-testid')||'-')+' '+t);}
+			return out.join('\n')||'(нет кнопок в модалке)';
+		})()`))
+		fmt.Println("клик по добавлению сертификата:", evalStr(ctx, reactClickDef+`(function(){
+			var vis=function(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0;};
+			var els=document.querySelectorAll('a,button,[role="button"],[role="link"]');
+			for(var i=0;i<els.length;i++){var e=els[i];if(!vis(e))continue;
+				var t=(e.innerText||'').replace(/\s+/g,' ').trim().toLowerCase();
+				if(t.indexOf('добав')===-1||t.indexOf('сертификат')===-1)continue;
+				reactClick(e);return 'clicked: '+t;}
+			return 'NOT_FOUND';
+		})()`))
+		chromedp.Run(ctx, chromedp.Sleep(5*time.Second))
+		fmt.Println("что открылось:", evalStr(ctx, `(function(){
+			var ms=document.querySelectorAll('[role="dialog"],[data-tid="modal-container"],[data-tid="SidePage__root"]');
+			var out=[],vis=function(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0;};
+			for(var i=0;i<ms.length;i++){if(!vis(ms[i]))continue;
+				out.push((ms[i].getAttribute('data-tid')||'dialog')+' :: '+(ms[i].innerText||'').replace(/\s+/g,' ').trim().slice(0,1200));}
+			return out.join('\n---\n')||('BODY: '+(document.body.innerText||'').replace(/\s+/g,' ').trim().slice(0,1200));
+		})()`))
+		fmt.Println("поля и кнопки:", evalStr(ctx, `(function(){
+			var out=[],vis=function(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0;};
+			var els=document.querySelectorAll('input,select,button,a[role="button"],[role="dialog"] button');
+			for(var i=0;i<els.length;i++){var e=els[i];if(!vis(e))continue;
+				out.push('<'+e.tagName.toLowerCase()+' type='+(e.getAttribute('type')||'')+' tid='+(e.getAttribute('data-tid')||'')+'> '+(e.getAttribute('placeholder')||e.innerText||'').replace(/\s+/g,' ').trim().slice(0,60));}
+			return out.slice(0,40).join('\n')||'(ничего)';
+		})()`))
 	}
 	if certOK {
 		log.Println("=== 4. модалка сертификата")
@@ -348,66 +520,40 @@ func main() {
 			out.push((m[i].innerText||'').replace(/\s+/g,' ').trim().slice(0,900));}
 		return out.join('\n---\n') || '(нет видимой модалки)';
 	})()`))
-		fmt.Println("cert card:", evalStr(ctx, reactClickDef+`(function(){
-		var c=document.querySelector('[data-testid^="certifcateCard_"]');
-		if(!c){
-			var all=document.querySelectorAll('[role="dialog"] *,[data-tid="modal-container"] *');
-			for(var i=0;i<all.length;i++){
-				var t=all[i];
-				if(t.childElementCount>0) continue;
-				if(String(t.innerText||'').indexOf('Действует до')===-1) continue;
-				var p=t;
-				for(var j=0;j<6&&p;j++){
-					if(p.getAttribute&&(p.getAttribute('data-testid')||p.getAttribute('data-tid')||p.tagName==='LABEL'||p.getAttribute('role')==='radio')){c=p;break;}
-					p=p.parentElement;
-				}
-				if(!c) c=t.parentElement||t;
-				break;
-			}
-		}
-		if(!c) return 'NO_CARD';
-		var inp=c.querySelector('input[type="radio"],[role="radio"],input');
-		var target=inp||c;
-		reactClick(target);
-		return 'clicked '+(c.getAttribute('data-testid')||c.getAttribute('data-tid')||c.tagName)+
-			' aria='+String(c.getAttribute('aria-checked'))+' txt='+String(c.innerText||'').replace(/\s+/g,' ').trim().slice(0,90);
-	})()`))
+		shot(ctx, shotsDir, "signstep_cert_modal")
+		log.Println("cert card:", clickCertCard(ctx))
 		chromedp.Run(ctx, chromedp.Sleep(1500*time.Millisecond))
-
-		// «Выбрать» по тексту
-		fmt.Println("choose:", evalStr(ctx, reactClickDef+`(function(){
-		var btns=document.querySelectorAll('[data-tid="ModalFooter__root"] button');
-		for(var i=0;i<btns.length;i++){
-			if((btns[i].innerText||'').trim()==='Выбрать'){
-				if(btns[i].disabled) return 'DISABLED';
-				reactClick(btns[i]); return 'clicked';
-			}
-		}
-		return 'NOT_FOUND';
-	})()`))
+		log.Println("choose:", jsClickText(ctx, "Выбрать", "both"))
+		shot(ctx, shotsDir, "signstep_after_choose")
+		dumpModalTids(ctx, "tids модалки (после «Выбрать»)")
 
 		// --- модалка доверенности ---
-		if err := waitJS(ctx, `document.querySelector('[data-tid="scoped-poa-list-item"]') !== null`, 90*time.Second); err != nil {
-			fmt.Println("page:", evalStr(ctx, `(document.title||'')+' | '+(location.href||'')`))
+		if err := waitJS(ctx, `document.querySelector('[data-tid="scoped-poa-list-item"]') !== null`, 45*time.Second); err != nil {
 			fmt.Println("body:", evalStr(ctx, `(document.body? (document.body.innerText||'').replace(/\s+/g,' ').trim().slice(0,1200) : 'NO BODY')`))
 			log.Printf("WARN poa modal: %v", err)
 		}
 		log.Println("=== 5. модалка доверенности")
 		fmt.Println("poa item:", evalStr(ctx, reactClickDef+`(function(){
-		var i=document.querySelector('[data-tid="scoped-poa-list-item"]');
-		if(!i) return 'NO_ITEM';
-		reactClick(i);
-		return 'clicked: ' + (i.innerText||'').replace(/\s+/g,' ').trim().slice(0,80);
-	})()`))
+			var i=document.querySelector('[data-tid="scoped-poa-list-item"]');
+			if(!i) return 'NO_ITEM';
+			reactClick(i); if(i.click) i.click();
+			return 'clicked: '+(i.innerText||'').replace(/\s+/g,' ').trim().slice(0,80);
+		})()`))
 		chromedp.Run(ctx, chromedp.Sleep(1500*time.Millisecond))
-		fmt.Println("сохранить:", evalStr(ctx, reactClickDef+`(function(){
-		var b=document.querySelector('[data-tid="continue-with-poa-button"]');
-		if(!b) return 'NO_BUTTON';
-		var btn=b.tagName==='BUTTON'?b:(b.querySelector('button')||b);
-		if(btn&&btn.disabled) return 'DISABLED';
-		reactClick(btn); return 'clicked';
-	})()`))
-		log.Println("=== 6. «Сохранить» нажата — наблюдаем")
+		saved := jsClickText(ctx, "Сохранить", "both")
+		if !strings.HasPrefix(saved, "CLICKED") {
+			saved = evalStr(ctx, reactClickDef+`(function(){
+				var b=document.querySelector('[data-tid="continue-with-poa-button"]');
+				if(!b) return 'NO_BUTTON';
+				var btn=b.tagName==='BUTTON'?b:(b.querySelector('button')||b);
+				if(btn&&btn.disabled) return 'DISABLED';
+				reactClick(btn); if(btn.click) btn.click(); return 'clicked';
+			})()`)
+		}
+		log.Println("=== 6. «Сохранить»:", saved)
+		shot(ctx, shotsDir, "signstep_after_save")
+		dumpModalTids(ctx, "tids модалки (после «Сохранить»)")
+
 	}
 
 	// --- наблюдение ---
