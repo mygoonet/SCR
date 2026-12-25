@@ -158,7 +158,17 @@ func checkSignPath(ctx context.Context, certUser, number string, rep *CheckRepor
 		return fmt.Errorf("click sign item: %w", err)
 	}
 
-	sidePageJS := `document.querySelector('[data-tid="SidePageFooter__root"] [data-tid="Sign"]') !== null`
+	// ВАЖНО (2026-12-25, VPS): в футере сайдпейджа data-tid="Sign" может отсутствовать,
+	// хотя сам футер есть — ждём либо кнопку, либо футер/кнопку по тексту, иначе
+	// attempt обрывался на «side page did not open».
+	sidePageJS := `(function(){
+		var f = document.querySelector('[data-tid="SidePageFooter__root"]');
+		if(f && f.querySelector('[data-tid="Sign"]')) return true;
+		if(f && f.innerText && f.innerText.indexOf('Подписать')!==-1) return true;
+		var all = document.querySelectorAll('button,a,span');
+		for(var i=0;i<all.length;i++){ if((all[i].innerText||'').trim() === 'Подписать') return true; }
+		return false;
+	})()`
 	if err := waitForJS(ctx, sidePageJS, 15*time.Second); err != nil {
 		return fmt.Errorf("side page sign button: %w", err)
 	}
