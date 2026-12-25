@@ -205,14 +205,14 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 	// 4. Модалка "Выбор сертификата" -> клик по сертификату пользователя -> "Выбрать"
 	// Скриншоты между шагами убраны — FullScreenshot перехватывает фокус и
 	// закрывает React-попапы/модалки, элементы исчезают из DOM.
-	if err := waitForJS(ctx, `document.querySelector('[data-tid^="certificate_"]') !== null`, 30*time.Second); err != nil {
+	if err := waitForJS(ctx, `document.querySelector('[data-testid^="certifcateCard_"]') !== null`, 30*time.Second); err != nil {
 		return fmt.Errorf("certificate modal: %w", err)
 	}
 	// ВАЖНО: простой .click() (clickAtCenter) НЕ выбирает сертификат —
 	// React-выбор привязан к pointerdown/mousedown, а не к click.
 	// После одного .click() "Выбрать" остаётся disabled, и весь цикл
 	// дальше падает ("не подписывает"). Нужна полная последовательность событий.
-	certClickJS := "function reactClick(el){var r=el.getBoundingClientRect();var x=r.x+r.width/2,y=r.y+r.height/2;var opts={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y,button:0};el.dispatchEvent(new PointerEvent('pointerover',opts));el.dispatchEvent(new MouseEvent('mouseover',opts));el.dispatchEvent(new PointerEvent('pointerdown',opts));el.dispatchEvent(new MouseEvent('mousedown',opts));el.dispatchEvent(new PointerEvent('pointerup',opts));el.dispatchEvent(new MouseEvent('mouseup',opts));el.dispatchEvent(new MouseEvent('click',opts));}" + fmt.Sprintf("(function(user){var certs=document.querySelectorAll('[data-tid^=\"certificate_\"]');for(var i=0;i<certs.length;i++){if(certs[i].textContent.indexOf(user)!==-1){var inner=certs[i].querySelector('div')||certs[i];reactClick(inner);return 'clicked';}}return null;})(%q)", certUser)
+	certClickJS := "function reactClick(el){var r=el.getBoundingClientRect();var x=r.x+r.width/2,y=r.y+r.height/2;var opts={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y,button:0};el.dispatchEvent(new PointerEvent('pointerover',opts));el.dispatchEvent(new MouseEvent('mouseover',opts));el.dispatchEvent(new PointerEvent('pointerdown',opts));el.dispatchEvent(new MouseEvent('mousedown',opts));el.dispatchEvent(new PointerEvent('pointerup',opts));el.dispatchEvent(new MouseEvent('mouseup',opts));el.dispatchEvent(new MouseEvent('click',opts));}" + fmt.Sprintf("(function(user){var certs=document.querySelectorAll('[data-testid^=\"certifcateCard_\"]');for(var i=0;i<certs.length;i++){if(certs[i].textContent.indexOf(user)!==-1){var inner=certs[i].querySelector('div')||certs[i];reactClick(inner);return 'clicked';}}return null;})(%q)", certUser)
 	var certRes string
 	if err := chromedp.Run(ctx, chromedp.Evaluate(certClickJS, &certRes)); err != nil {
 		return fmt.Errorf("click certificate: %w", err)

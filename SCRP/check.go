@@ -176,18 +176,18 @@ func checkSignPath(ctx context.Context, certUser, number string, rep *CheckRepor
 		return fmt.Errorf("click Sign: %w", err)
 	}
 
-	if err := waitForJS(ctx, `document.querySelector('[data-tid^="certificate_"]') !== null`, 30*time.Second); err != nil {
+	if err := waitForJS(ctx, `document.querySelector('[data-testid^="certifcateCard_"]') !== null`, 30*time.Second); err != nil {
 		return fmt.Errorf("certificate modal: %w", err)
 	}
 	rep.Selectors = append(rep.Selectors,
-		checkOne(ctx, "certificate list", `[data-tid^="certificate_"]`),
+		checkOne(ctx, "certificate list", `[data-testid^="certifcateCard_"]`),
 	)
 
 	// Проверяем, что нужный сертификат присутствует в модалке.
 	certFound := false
 	if err := chromedp.Run(ctx, chromedp.Evaluate(fmt.Sprintf(
 		`(function(user){
-			var certs = document.querySelectorAll('[data-tid^="certificate_"]');
+			var certs = document.querySelectorAll('[data-testid^="certifcateCard_"]');
 			for(var i=0;i<certs.length;i++){
 				if(certs[i].textContent.indexOf(user) !== -1) return true;
 			}
