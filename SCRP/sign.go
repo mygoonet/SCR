@@ -222,16 +222,20 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 	}
 	chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond))
 
-	// Ждём, пока "Выбрать" станет enabled — клик по disabled молча ничего не делает.
+	// ВАЖНО (2026-12-25): у кнопок футера модалки больше НЕТ data-tid="Choose" —
+	// все три кнопки («Выбрать», «Отменить», «Добавить Госключ») идут как
+	// SPAN[data-tid="Button__root"] > BUTTON[data-tid="Button__rootElement"].
+	// Ищем именно кнопку футера по тексту «Выбрать».
 	if err := waitForJS(ctx, `(function(){
-		var c = document.querySelector('[data-tid="ModalFooter__root"] [data-tid="Choose"], [data-tid="Choose"]');
-		if(!c) return false;
-		var b = c.tagName === 'BUTTON' ? c : (c.querySelector('button') || c);
-		return !b.disabled;
-	})()`, 10*time.Second); err != nil {
+		var btns = document.querySelectorAll('[data-tid="ModalFooter__root"] button');
+		for(var i=0;i<btns.length;i++){
+			if((btns[i].innerText||'').trim() === 'Выбрать') return !btns[i].disabled;
+		}
+		return false;
+	})()`, 15*time.Second); err != nil {
 		return fmt.Errorf("choose button disabled after certificate click: %w", err)
 	}
-	chooseClickJS := "function reactClick(el){var r=el.getBoundingClientRect();var x=r.x+r.width/2,y=r.y+r.height/2;var opts={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y,button:0};el.dispatchEvent(new PointerEvent('pointerover',opts));el.dispatchEvent(new MouseEvent('mouseover',opts));el.dispatchEvent(new PointerEvent('pointerdown',opts));el.dispatchEvent(new MouseEvent('mousedown',opts));el.dispatchEvent(new PointerEvent('pointerup',opts));el.dispatchEvent(new MouseEvent('mouseup',opts));el.dispatchEvent(new MouseEvent('click',opts));}" + "(function(){var c=document.querySelector('[data-tid=\"ModalFooter__root\"] [data-tid=\"Choose\"], [data-tid=\"Choose\"]');if(!c) return null;var b=c.tagName==='BUTTON'?c:(c.querySelector('button')||c);reactClick(b);return 'clicked';})()"
+	chooseClickJS := "function reactClick(el){var r=el.getBoundingClientRect();var x=r.x+r.width/2,y=r.y+r.height/2;var opts={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y,button:0};el.dispatchEvent(new PointerEvent('pointerover',opts));el.dispatchEvent(new MouseEvent('mouseover',opts));el.dispatchEvent(new PointerEvent('pointerdown',opts));el.dispatchEvent(new MouseEvent('mousedown',opts));el.dispatchEvent(new PointerEvent('pointerup',opts));el.dispatchEvent(new MouseEvent('mouseup',opts));el.dispatchEvent(new MouseEvent('click',opts));}" + "(function(){var btns=document.querySelectorAll('[data-tid=\"ModalFooter__root\"] button');for(var i=0;i<btns.length;i++){if((btns[i].innerText||'').trim()==='\u0412\u044b\u0431\u0440\u0430\u0442\u044c'){if(btns[i].disabled)return 'DISABLED';reactClick(btns[i]);return 'clicked';}}return null;})()"
 	var chooseRes string
 	if err := chromedp.Run(ctx, chromedp.Evaluate(chooseClickJS, &chooseRes)); err != nil {
 		return fmt.Errorf("click Choose: %w", err)
