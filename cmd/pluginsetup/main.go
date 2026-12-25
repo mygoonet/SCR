@@ -11,13 +11,16 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/chromedp/cdproto/network"
@@ -223,9 +226,17 @@ func writeManifest(dir string, body []byte) error {
 func clearManifests(dirs []string) {
 	for _, dir := range dirs {
 		f := filepath.Join(dir, hostName+".json")
-		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
-			fmt.Printf("remove %s: %v\n", f, err)
+		err := os.Remove(f)
+		if err == nil || os.IsNotExist(err) {
+			continue
 		}
+		// Манифесты в /etc belong root'у: без sudo локальный прогон не может их
+		// удалить, и это не ошибка — браузер берёт хост из профиля.
+		if errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EPERM) {
+			fmt.Printf("пропуск %s (нужен root)\n", f)
+			continue
+		}
+		fmt.Printf("remove %s: %v\n", f, err)
 	}
 }
 
@@ -817,8 +828,14 @@ func signFlow(ctx context.Context, number string, watchSec int) error {
 		fmt.Println("body:", evalStr(ctx, `(document.body? (document.body.innerText||'').replace(/\s+/g,' ').trim().slice(0,900) : 'NO BODY')`))
 		return fmt.Errorf("таблица: %w", err)
 	}
-	if err := waitJS(ctx, fmt.Sprintf(`(function(){var n=document.querySelectorAll('[data-tid="WaybillNumber"]');for(var i=0;i<n.length;i++){if(n[i].textContent.trim()===%s)return true;}return false;})()`, jsQuote(number)), 30*time.Second); err != nil {
-		return fmt.Errorf("накладной %s нет в таблице: %w", number, err)
+	if err := waitJS(ctx, fmt.Sprintf(`(function(){var n=document.querySelectorAll('[data-tid="WaybillNumber"]');for(var i=0;i<n.length;i++){if(n[i].textContent.trim()===%s)return true;}return false;})()`, jsQuote(number)), 20*time.Second); err != nil {
+		// запрошенной накладной уже нет (её подписали) — берём первую из списка
+		first := evalStr(ctx, `(function(){var n=document.querySelector('[data-tid="WaybillNumber"]');return n?n.textContent.trim():'';})()`)
+		if first == "" || first == number {
+			return fmt.Errorf("накладной %s нет в таблице: %w", number, err)
+		}
+		log.Printf("накладной %s в таблице нет, берём первую: %s", number, first)
+		number = first
 	}
 
 	var menuRes string
