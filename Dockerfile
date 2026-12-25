@@ -20,16 +20,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates fonts-liberation libasound2 libatk-bridge2.0-0 libatk1.0-0 \
     libcups2 libdbus-1-3 libdrm2 libgbm1 libgtk-3-0 libpcsclite1 libxft2 \
     libnspr4 libnss3 libx11-xcb1 libxcomposite1 \
-    libxdamage1 libxrandr2 xdg-utils \
+    libxdamage1 libxrandr2 xdg-utils xvfb \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /scr /usr/local/bin/scr
 COPY --from=builder /src/frontend/dist /frontend/dist
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
 
 RUN mkdir -p /home/app/.config/chromium-gost-scrp
 
 ENV CHROME_PATH=/opt/chromium-gost/chromium-gost
 ENV USER_DATA_DIR=/home/app/.config/chromium-gost-scrp
 ENV CERT_USER="Сичкарук Евгений Александрович"
+# Диалог Контур.Плагина рисуется через GTK — нужен X (см. entrypoint.sh).
+ENV DISPLAY=:99
 
-ENTRYPOINT ["scr"]
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
