@@ -27,6 +27,74 @@ func reactClickEl(ctx context.Context, selector string) error {
 	return nil
 }
 
+// reactClickDefJS — последовательность событий, которую видят React-обработчики.
+const reactClickDefJS = "function reactClick(el){var r=el.getBoundingClientRect();" +
+	"var x=r.x+r.width/2,y=r.y+r.height/2;" +
+	"var opts={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y,button:0};" +
+	"el.dispatchEvent(new PointerEvent('pointerover',opts));" +
+	"el.dispatchEvent(new MouseEvent('mouseover',opts));" +
+	"el.dispatchEvent(new PointerEvent('pointerdown',opts));" +
+	"el.dispatchEvent(new MouseEvent('mousedown',opts));" +
+	"el.dispatchEvent(new PointerEvent('pointerup',opts));" +
+	"el.dispatchEvent(new MouseEvent('mouseup',opts));" +
+	"el.dispatchEvent(new PointerEvent('pointerenter',opts));" +
+	"el.dispatchEvent(new MouseEvent('click',opts));}"
+
+// clickByTextJS кликает кнопку с точным текстом: сначала в видимой модалке, иначе
+// по всему документу. Синтетические события + el.click(). Нужен, потому что у
+// кнопок виджета нет стабильных data-tid (в 2026-12-25 все шаги дали
+// NO_CARD/NOT_FOUND/NO_ITEM/NO_BUTTON), а MouseClickXY (input.dispatchMouseEvent)
+// на VPS подвешивал CDP-канал.
+func clickByTextJS(ctx context.Context, text string) string {
+	js := reactClickDefJS + fmt.Sprintf(`(function(txt){
+		var roots=[],ms=document.querySelectorAll('[data-tid="modal-container"],[role="dialog"],[role="alertdialog"]');
+		for(var i=0;i<ms.length;i++){var r=ms[i].getBoundingClientRect(); if(r.width>0&&r.height>0) roots.push(ms[i]);}
+		roots.push(document.body);
+		for(var k=0;k<roots.length;k++){
+			var all=roots[k].querySelectorAll('*'),cand=[];
+			for(var i=0;i<all.length;i++){var e=all[i];
+				if((e.innerText||'').replace(/\s+/g,' ').trim()===txt) cand.push(e);
+			}
+			if(!cand.length) continue;
+			var b=cand[0];
+			for(var i=1;i<cand.length;i++){ if(b.contains(cand[i])) b=cand[i]; }
+			var target=(b.closest&&b.closest('button,[role="button"],a'))||b;
+			if(target.disabled) continue;
+			target.scrollIntoView({block:'center'});
+			reactClick(target); if(target.click) target.click();
+			return 'CLICKED '+target.tagName+' '+(target.getAttribute('data-tid')||'-');
+		}
+		return 'NOT_FOUND';
+	})(%q)`, text)
+	var res string
+	if err := chromedp.Run(ctx, chromedp.Evaluate(js, &res)); err != nil {
+		return "ERR: " + err.Error()
+	}
+	return res
+}
+
+// clickCertByText выбирает сертификат по тексту «Действует до»: самый вложенный
+// элемент с этим текстом -> ближайший кликабельный предок -> радио/внутренний input.
+func clickCertByText(ctx context.Context) string {
+	js := reactClickDefJS + `(function(){
+		var all=document.querySelectorAll('*'),best=null;
+		for(var i=0;i<all.length;i++){var e=all[i];
+			if((e.textContent||'').indexOf('Действует до')!==-1){ if(!best||best.contains(e)) best=e; }
+		}
+		if(!best) return 'NO_TEXT';
+		var row=(best.closest&&best.closest('[data-tid],[data-testid],label,li,[role="radio"]'))||best;
+		var target=row.querySelector('input,button,[role="radio"]')||row;
+		target.scrollIntoView({block:'center'});
+		reactClick(target); if(target.click) target.click();
+		return 'CLICKED '+(row.getAttribute('data-testid')||row.getAttribute('data-tid')||row.tagName);
+	})()`
+	var res string
+	if err := chromedp.Run(ctx, chromedp.Evaluate(js, &res)); err != nil {
+		return "ERR: " + err.Error()
+	}
+	return res
+}
+
 // clickAtCenter ищет элемент JS-выражением (должно вернуть элемент или null)
 // и кликает по его центру реальной мышью — React-меню Контура не реагирует
 // на синтетический el.click().
@@ -199,8 +267,12 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 		var s = f.querySelector('[data-tid="Sign"]');
 		return s ? (s.tagName === 'BUTTON' ? s : (s.querySelector('button') || s)) : null;
 	})()`
-	if err := clickAtCenter(ctx, signBtnJS); err != nil {
-		return fmt.Errorf("click Sign: %w", err)
+	if err := reactClickEl(ctx, signBtnJS); err != nil {
+		// фолбэк: кнопка «Подписать» по тексту, если data-tid в новой разметке пропал
+		if res := clickByTextJS(ctx, "Подписать"); !strings.HasPrefix(res, "CLICKED") {
+			return fmt.Errorf("click Sign: %w (по тексту: %s)", err, res)
+		}
+		log.Printf("SIGN-DEBUG %s: «Подписать» нажата по тексту", number)
 	}
 
 	// 4. Модалка "Выбор сертификата" -> клик по сертификату пользователя -> "Выбрать"
@@ -219,31 +291,22 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 		return fmt.Errorf("click certificate: %w", err)
 	}
 	if certRes != "clicked" {
-		return fmt.Errorf("certificate %q not found", certUser)
+		// фолбэк: карточки [data-testid^="certifcateCard_"] в новом виджете нет —
+		// выбираем самый вложенный элемент с «Действует до».
+		if fb := clickCertByText(ctx); !strings.HasPrefix(fb, "CLICKED") {
+			return fmt.Errorf("certificate %q not found (%s)", certUser, fb)
+		}
+		log.Printf("SIGN-DEBUG %s: сертификат выбран по тексту «Действует до»", number)
 	}
 	chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond))
 
-	// ВАЖНО (2026-12-25): у кнопок футера модалки больше НЕТ data-tid="Choose" —
-	// все три кнопки («Выбрать», «Отменить», «Добавить Госключ») идут как
-	// SPAN[data-tid="Button__root"] > BUTTON[data-tid="Button__rootElement"].
-	// Ищем именно кнопку футера по тексту «Выбрать».
-	if err := waitForJS(ctx, `(function(){
-		var btns = document.querySelectorAll('[data-tid="ModalFooter__root"] button');
-		for(var i=0;i<btns.length;i++){
-			if((btns[i].innerText||'').trim() === 'Выбрать') return !btns[i].disabled;
-		}
-		return false;
-	})()`, 15*time.Second); err != nil {
-		return fmt.Errorf("choose button disabled after certificate click: %w", err)
+	// ВАЖНО (2026-12-25): у кнопок футера нет стабильных data-tid — ищем по тексту
+	// в видимой модалке, иначе по документу (SCOPE [data-tid="ModalFooter__root"]
+	// давал NOT_FOUND).
+	if res := clickByTextJS(ctx, "Выбрать"); !strings.HasPrefix(res, "CLICKED") {
+		return fmt.Errorf("кнопка «Выбрать»: %s", res)
 	}
-	chooseClickJS := "function reactClick(el){var r=el.getBoundingClientRect();var x=r.x+r.width/2,y=r.y+r.height/2;var opts={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y,button:0};el.dispatchEvent(new PointerEvent('pointerover',opts));el.dispatchEvent(new MouseEvent('mouseover',opts));el.dispatchEvent(new PointerEvent('pointerdown',opts));el.dispatchEvent(new MouseEvent('mousedown',opts));el.dispatchEvent(new PointerEvent('pointerup',opts));el.dispatchEvent(new MouseEvent('mouseup',opts));el.dispatchEvent(new MouseEvent('click',opts));}" + "(function(){var btns=document.querySelectorAll('[data-tid=\"ModalFooter__root\"] button');for(var i=0;i<btns.length;i++){if((btns[i].innerText||'').trim()==='\u0412\u044b\u0431\u0440\u0430\u0442\u044c'){if(btns[i].disabled)return 'DISABLED';reactClick(btns[i]);return 'clicked';}}return null;})()"
-	var chooseRes string
-	if err := chromedp.Run(ctx, chromedp.Evaluate(chooseClickJS, &chooseRes)); err != nil {
-		return fmt.Errorf("click Choose: %w", err)
-	}
-	if chooseRes != "clicked" {
-		return fmt.Errorf("Choose button not found")
-	}
+	log.Printf("SIGN-DEBUG %s: «Выбрать» нажата", number)
 
 	// 5. Модалка "Выбор доверенности" -> доверенность -> "Продолжить"
 	if err := waitForJS(ctx, `document.querySelector('[data-tid="scoped-poa-list-item"]') !== null`, 90*time.Second); err != nil {
@@ -259,23 +322,19 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 	}
 	chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond))
 
-	// Ждём, пока "Продолжить" станет enabled (доверенность выбрана), затем кликаем.
-	if err := waitForJS(ctx, `(function(){
-		var b = document.querySelector('[data-tid="continue-with-poa-button"]');
-		if(!b) return false;
-		var btn = b.tagName === 'BUTTON' ? b : (b.querySelector('button') || b);
-		return !btn.disabled;
-	})()`, 10*time.Second); err != nil {
-		return fmt.Errorf("continue button disabled after poa click: %w", err)
+	// Кнопка подтверждения в новом виджете — «Сохранить» (бывший
+	// [data-tid="continue-with-poa-button"] → NOT_FOUND).
+	contRes := clickByTextJS(ctx, "Сохранить")
+	if !strings.HasPrefix(contRes, "CLICKED") {
+		contRes = clickByTextJS(ctx, "Продолжить")
 	}
-	continueClickJS := "function reactClick(el){var r=el.getBoundingClientRect();var x=r.x+r.width/2,y=r.y+r.height/2;var opts={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y,button:0};el.dispatchEvent(new PointerEvent('pointerover',opts));el.dispatchEvent(new MouseEvent('mouseover',opts));el.dispatchEvent(new PointerEvent('pointerdown',opts));el.dispatchEvent(new MouseEvent('mousedown',opts));el.dispatchEvent(new PointerEvent('pointerup',opts));el.dispatchEvent(new MouseEvent('mouseup',opts));el.dispatchEvent(new MouseEvent('click',opts));}" + "(function(){var b=document.querySelector('[data-tid=\"continue-with-poa-button\"]');if(!b) return null;var btn=b.tagName==='BUTTON'?b:(b.querySelector('button')||b);reactClick(btn);return 'clicked';})()"
-	var contRes string
-	if err := chromedp.Run(ctx, chromedp.Evaluate(continueClickJS, &contRes)); err != nil {
-		return fmt.Errorf("click continue: %w", err)
+	if !strings.HasPrefix(contRes, "CLICKED") {
+		if err := reactClickEl(ctx, "document.querySelector('[data-tid=\"continue-with-poa-button\"]')"); err != nil {
+			return fmt.Errorf("кнопка подтверждения: %s (data-tid: %w)", contRes, err)
+		}
+		contRes = "CLICKED via data-tid"
 	}
-	if contRes != "clicked" {
-		return fmt.Errorf("continue button not found")
-	}
+	log.Printf("SIGN-DEBUG %s: подтверждение: %s", number, contRes)
 
 	// 6. Ждём результата подписи. Контур закрывает модалку и показывает тост
 	// «Не удалось подписать накладную: …» и когда плагин не создал подпись
