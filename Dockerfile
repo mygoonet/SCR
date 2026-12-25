@@ -23,6 +23,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxdamage1 libxrandr2 xdg-utils xvfb \
     && rm -rf /var/lib/apt/lists/*
 
+# Контур.Плагин ищет каталоги своей конфигурации и без них не может определить
+# «remote config path» (в логе хоста: PLUGIN[0x0000006C] available directory not
+# found), из-за чего виджет рапортует «не удалось получить список установленных
+# криптопровайдеров» и модалка выбора сертификата не появляется. Пустые каталоги
+# убирают ошибку — подпись создаётся (2026-12-25, fixes/scrp-fix-2026-12-25.md).
+RUN mkdir -p /root/.config/kontur.plugin /root/.config/kontur.plugin.logs \
+    /etc/opt/kontur.plugin /var/log/kontur.assistant
+
 COPY --from=builder /scr /usr/local/bin/scr
 COPY --from=builder /src/frontend/dist /frontend/dist
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
