@@ -66,6 +66,29 @@ const statusLines = `(function(){
 	return out.slice(0,60).join('\n');
 })()`
 
+// cardActions — видимые кнопки/ссылки карточки: чем вообще можно действовать
+// по документу (ищет в том числе пункты про водителя и подписи).
+const cardActions = `(function(){
+	var out=[],seen={};
+	var vis=function(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0;};
+	var els=document.querySelectorAll('a,button,[role="button"],[role="menuitem"],[data-tid]');
+	for(var i=0;i<els.length;i++){
+		var e=els[i];
+		if(!vis(e)) continue;
+		var t=(e.innerText||'').replace(/\s+/g,' ').trim();
+		if(!t||t.length>90) continue;
+		var tid=e.getAttribute('data-tid')||'';
+		var key=tid+'|'+t;
+		if(seen[key]) continue; seen[key]=1;
+		var low=t.toLowerCase();
+		var interesting=tid!==''||low.indexOf('подпис')!==-1||low.indexOf('водител')!==-1||
+			low.indexOf('подтв')!==-1||low.indexOf('архив')!==-1;
+		if(!interesting) continue;
+		out.push((tid||'-')+' <'+e.tagName.toLowerCase()+'> '+t);
+	}
+	return out.slice(0,80).join('\n')||'(ничего не найдено)';
+})()`
+
 func main() {
 	number := flag.String("n", "000011649", "номер накладной")
 	sections := flag.String("sections", "На подпись,В пути,Архив", "разделы для поиска")
@@ -147,5 +170,7 @@ func main() {
 		fmt.Println(evalStr(ctx, statusLines))
 		fmt.Println("--- заголовок карточки (первые 1500 симв.) ---")
 		fmt.Println(evalStr(ctx, `(document.body.innerText||'').replace(/\s+/g,' ').trim().slice(0,1500)`))
+		fmt.Println("--- действия в карточке ---")
+		fmt.Println(evalStr(ctx, cardActions))
 	}
 }
