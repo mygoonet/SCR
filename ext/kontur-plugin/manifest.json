@@ -1,0 +1,34 @@
+{
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "all_frames": true,
+      "js": [
+        "content.js"
+      ],
+      "match_about_blank": true,
+      "match_origin_as_fallback": true,
+      "matches": [
+        "<all_urls>"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "default_locale": "ru",
+  "description": "__MSG_description__",
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqXswJeY+RqA6UoDzBLsFx+UEtE1O0+l1HeJLNWFeQyv7ejyzFCfducNzsM5tx3EVP7W1azdnXqs68pJixaehfHi6tROlxF+RdXOiEfPPttdxKwcMprNIjSM0ceqtb8ZMa2FhnNnpdesP3DuDB/DFr5ulHcP4Gti6mRRbhhxDwbqmiD6J7JyZQjcB0LsEMmepPbU1zom81Cv/4sDDGTmZT7eVBWVYm1VvdtDlw/aExiImFgfqdnRKn5vY82Xmwz3CoM9X9OdU2K+WyefogESFaEH5+n8+FauYFtHoG5/vwSYSiQu1e0+nxOspCasI+Gia7ctr4SIdMNtyg0h2MHN8YwIDAQAB",
+  "manifest_version": 3,
+  "name": "__MSG_name__",
+  "permissions": [
+    "management",
+    "nativeMessaging",
+    "tabs",
+    "scripting"
+  ],
+  "version": "3.2.13"
+}
