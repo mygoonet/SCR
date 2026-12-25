@@ -13,12 +13,20 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
+// runEvalTimeout выполняет Evaluate с собственным дедлайном: зависший CDP-вызов
+// (рендерер висит) не должен вешать весь цикл мониторинга.
+func runEvalTimeout(ctx context.Context, js string, dest any) error {
+	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	return chromedp.Run(cctx, chromedp.Evaluate(js, dest))
+}
+
 func reactClickEl(ctx context.Context, selector string) error {
 	js := "(function(){function reactClick(el){var r=el.getBoundingClientRect();" +
 		"var x=r.x+r.width/2,y=r.y+r.height/2;" +
 		"var opts={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y,button:0};el.dispatchEvent(new PointerEvent('pointerover',opts));el.dispatchEvent(new MouseEvent('mouseover',opts));el.dispatchEvent(new PointerEvent('pointerdown',opts));el.dispatchEvent(new MouseEvent('mousedown',opts));el.dispatchEvent(new PointerEvent('pointerup',opts));el.dispatchEvent(new MouseEvent('mouseup',opts));el.dispatchEvent(new MouseEvent('click',opts));}var el=" + selector + ";if(!el)return 'NOT_FOUND';reactClick(el);return 'OK';})()"
 	var res string
-	if err := chromedp.Run(ctx, chromedp.Evaluate(js, &res)); err != nil {
+	if err := runEvalTimeout(ctx, js, &res); err != nil {
 		return err
 	}
 	if res != "OK" {
@@ -67,7 +75,7 @@ func clickByTextJS(ctx context.Context, text string) string {
 		return 'NOT_FOUND';
 	})(%q)`, text)
 	var res string
-	if err := chromedp.Run(ctx, chromedp.Evaluate(js, &res)); err != nil {
+	if err := runEvalTimeout(ctx, js, &res); err != nil {
 		return "ERR: " + err.Error()
 	}
 	return res
@@ -89,7 +97,7 @@ func clickCertByText(ctx context.Context) string {
 		return 'CLICKED '+(row.getAttribute('data-testid')||row.getAttribute('data-tid')||row.tagName);
 	})()`
 	var res string
-	if err := chromedp.Run(ctx, chromedp.Evaluate(js, &res)); err != nil {
+	if err := runEvalTimeout(ctx, js, &res); err != nil {
 		return "ERR: " + err.Error()
 	}
 	return res
@@ -147,7 +155,12 @@ func waitForJS(ctx context.Context, js string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		var ok bool
-		if err := chromedp.Run(ctx, chromedp.Evaluate(js, &ok)); err != nil {
+		// ВАЖНО (VPS, 2026-12-25): один Evaluate может зависнуть навсегда (рендерер
+		// висит, CDP не отвечает) — без своего дедлайна весь цикл мониторинга встаёт.
+		cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		err := chromedp.Run(cctx, chromedp.Evaluate(js, &ok))
+		cancel()
+		if err != nil {
 			return err
 		}
 		if ok {
@@ -254,8 +267,16 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 	chromedp.Run(ctx, chromedp.Sleep(2*time.Second))
 	log.Printf("SIGN-DEBUG %s: 2s after click: %s", number, debugAfterClickState(ctx))
 
-	// 3. SidePage "Подписание накладной" -> кнопка "Подписать" в футере
-	sidePageJS := `document.querySelector('[data-tid="SidePageFooter__root"] [data-tid="Sign"]') !== null`
+	// 3. SidePage "Подписание накладной" -> кнопка "Подписать" в футере.
+	// ВАЖНО (VPS): data-tid="Sign" может отсутствовать — ждём и по тексту.
+	sidePageJS := `(function(){
+		var f = document.querySelector('[data-tid="SidePageFooter__root"]');
+		if(f && f.querySelector('[data-tid="Sign"]')) return true;
+		if(f && f.innerText && f.innerText.indexOf('Подписать')!==-1) return true;
+		var all = document.querySelectorAll('button,a,span');
+		for(var i=0;i<all.length;i++){ if((all[i].innerText||'').trim() === 'Подписать') return true; }
+		return false;
+	})()`
 	if err := waitForJS(ctx, sidePageJS, 15*time.Second); err != nil {
 		log.Printf("SIGN-DEBUG %s: sidePage timeout. %s", number, debugSidePageState(ctx))
 		takeScreenshot(ctx, number+"_sidepage_fail")
