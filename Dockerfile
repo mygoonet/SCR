@@ -33,12 +33,15 @@ RUN mkdir -p /root/.config/kontur.plugin /root/.config/kontur.plugin.logs \
 
 # Контур.Плагин из официального deb (тот же файл, что берёт AUR kontur-plugin 4.16.0.6195;
 # sha256 f4f39cfdd9178d2daa9eac2e32925c64f6c67e359277758b06a3bd28f980731b).
-# Зависимостей в control нет, в debian dpkg -i проходит штатно; systemctl внутри образа
-# отсутствует — postinst гасит это через `||:`. details: setup.md
+# В control зависимостей нет, но postinst зовёт systemctl, которого в debian:bookworm-slim
+# нет — он падает с exit 1 после распаковки, поэтому `|| true` и его шаги вручную
+# (каталоги + chmod pkcs11). Файлы пакета при этом установлены. details: setup.md
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && curl -fsSL -o /tmp/kontur.plugin_amd64.deb \
         https://api.kontur.ru/drive/v1/public/diag/files/kontur.plugin.admin.003256.deb \
-    && dpkg -i /tmp/kontur.plugin_amd64.deb \
+    && (dpkg -i /tmp/kontur.plugin_amd64.deb || true) \
+    && mkdir -p /etc/opt/skbkontur/plugin /var/tmp/skbkontur/plugin/metrics \
+    && chmod 755 /opt/kontur.plugin/pkcs11 \
     && rm -f /tmp/kontur.plugin_amd64.deb \
     && rm -rf /var/lib/apt/lists/* \
     && ls -l /opt/kontur.plugin/kontur.plugin.host /etc/opt/chrome/native-messaging-hosts/kontur.plugin.json
