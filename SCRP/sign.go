@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/chromedp/chromedp"
@@ -276,16 +277,64 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 		return fmt.Errorf("continue button not found")
 	}
 
-	// 6. Ждём закрытия модалки — подписание выполняется криптоплагином
-	if err := waitForJS(ctx,
-		`document.querySelector('[data-tid="Modal"][data-tid="root"], [role="dialog"]') === null`,
-		90*time.Second); err != nil {
-		return fmt.Errorf("signing did not finish: %w", err)
+	// 6. Ждём результата подписи. Контур закрывает модалку и показывает тост
+	// «Не удалось подписать накладную: …» и когда плагин не создал подпись
+	// (например «gtk_init_check failed» в контейнере без X-дисплея), поэтому
+	// просто закрытия модалки недостаточно — иначе монитор рапортует
+	// «накладная подписана» ложно (2026-12-25, fixes/scrp-fix-2026-12-25.md).
+	if err := waitSignResult(ctx, 90*time.Second); err != nil {
+		takeScreenshot(ctx, number+"_signfail")
+		return err
 	}
 
 	takeScreenshot(ctx, number+"_done")
 	chromedp.Run(ctx, chromedp.Sleep(2*time.Second))
 	return nil
+}
+
+// signResultJS возвращает 'ERROR:<текст ошибки>', 'OPEN' (модалка ещё открыта)
+// или 'CLOSED' (модалки нет, ошибки не видно).
+const signResultJS = `(function(){
+	var t = (document.body && document.body.innerText) || '';
+	var marks = ['Не удалось подписать', 'Не удалось создать подпись',
+	             'Повторите попытку', 'Плагин не установлен',
+	             'Не удалось подключиться к плагину'];
+	for (var i=0;i<marks.length;i++){
+		var p = t.indexOf(marks[i]);
+		if (p !== -1) return 'ERROR:' + t.slice(Math.max(0,p-60), p+160).replace(/\s+/g,' ');
+	}
+	var m = document.querySelector('[data-tid="Modal"][data-tid="root"], [role="dialog"]');
+	return m ? 'OPEN' : 'CLOSED';
+})()`
+
+// waitSignResult ждёт закрытия модалки подписания и одновременно ловит тост
+// об ошибке: если Контур сообщил, что подписать не удалось, возвращает ошибку
+// сразу, не дожидаясь таймаута.
+func waitSignResult(ctx context.Context, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		var res string
+		if err := chromedp.Run(ctx, chromedp.Evaluate(signResultJS, &res)); err != nil {
+			return fmt.Errorf("sign result check: %w", err)
+		}
+		if strings.HasPrefix(res, "ERROR:") {
+			return fmt.Errorf("подпись не создана: %s", strings.TrimSpace(strings.TrimPrefix(res, "ERROR:")))
+		}
+		if res == "CLOSED" {
+			// Модалка закрылась; тост может появиться на пару секунд позже.
+			for i := 0; i < 6; i++ {
+				chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond))
+				var again string
+				chromedp.Run(ctx, chromedp.Evaluate(signResultJS, &again))
+				if strings.HasPrefix(again, "ERROR:") {
+					return fmt.Errorf("подпись не создана: %s", strings.TrimSpace(strings.TrimPrefix(again, "ERROR:")))
+				}
+			}
+			return nil
+		}
+		chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond))
+	}
+	return fmt.Errorf("signing did not finish: timeout %s", timeout)
 }
 
 // debugPopupText возвращает текст popup-меню (или маркер его отсутствия)
