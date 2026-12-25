@@ -206,7 +206,7 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 	// 4. Модалка "Выбор сертификата" -> клик по сертификату пользователя -> "Выбрать"
 	// Скриншоты между шагами убраны — FullScreenshot перехватывает фокус и
 	// закрывает React-попапы/модалки, элементы исчезают из DOM.
-	if err := waitForJS(ctx, `document.querySelector('[data-testid^="certifcateCard_"]') !== null`, 30*time.Second); err != nil {
+	if err := waitForJS(ctx, `document.querySelector('[data-testid^="certifcateCard_"]') !== null || /Действует до/.test(document.body.innerText)`, 150*time.Second); err != nil {
 		return fmt.Errorf("certificate modal: %w", err)
 	}
 	// ВАЖНО: простой .click() (clickAtCenter) НЕ выбирает сертификат —
@@ -246,7 +246,7 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 	}
 
 	// 5. Модалка "Выбор доверенности" -> доверенность -> "Продолжить"
-	if err := waitForJS(ctx, `document.querySelector('[data-tid="scoped-poa-list-item"]') !== null`, 30*time.Second); err != nil {
+	if err := waitForJS(ctx, `document.querySelector('[data-tid="scoped-poa-list-item"]') !== null`, 90*time.Second); err != nil {
 		return fmt.Errorf("poa modal: %w", err)
 	}
 	poaClickJS := "function reactClick(el){var r=el.getBoundingClientRect();var x=r.x+r.width/2,y=r.y+r.height/2;var opts={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y,button:0};el.dispatchEvent(new PointerEvent('pointerover',opts));el.dispatchEvent(new MouseEvent('mouseover',opts));el.dispatchEvent(new PointerEvent('pointerdown',opts));el.dispatchEvent(new MouseEvent('mousedown',opts));el.dispatchEvent(new PointerEvent('pointerup',opts));el.dispatchEvent(new MouseEvent('mouseup',opts));el.dispatchEvent(new MouseEvent('click',opts));}" + "(function(){var item=document.querySelector('[data-tid=\"scoped-poa-list-item\"]');if(!item) return null;reactClick(item);return 'clicked';})()"
@@ -282,7 +282,7 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 	// (например «gtk_init_check failed» в контейнере без X-дисплея), поэтому
 	// просто закрытия модалки недостаточно — иначе монитор рапортует
 	// «накладная подписана» ложно (2026-12-25, fixes/scrp-fix-2026-12-25.md).
-	if err := waitSignResult(ctx, 90*time.Second); err != nil {
+	if err := waitSignResult(ctx, 180*time.Second); err != nil {
 		takeScreenshot(ctx, number+"_signfail")
 		return err
 	}

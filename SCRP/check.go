@@ -223,7 +223,7 @@ func FullSignDeliveryNote(browser *Browser, cfg Config, number string) error {
 		return fmt.Errorf("wait table rows: %w", err)
 	}
 
-	signCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	signCtx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
 	return SignDeliveryNote(signCtx, number, cfg.CertUser)
 }
