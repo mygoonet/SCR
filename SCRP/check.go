@@ -185,7 +185,7 @@ func checkSignPath(ctx context.Context, certUser, number string, rep *CheckRepor
 	})()`
 	if err := reactClickEl(ctx, signBtnJS); err != nil {
 		// фолбэк: в новой разметке у кнопки в футере нет data-tid="Sign"
-		if res := clickByTextJS(ctx, "Подписать"); !strings.HasPrefix(res, "CLICKED") {
+		if res := jsClickText(ctx, "Подписать", "both"); !strings.HasPrefix(res, "CLICKED") {
 			return fmt.Errorf("click Sign: %w (по тексту: %s)", err, res)
 		}
 		log.Printf("SIGN-DEBUG %s: «Подписать» нажата по тексту", number)
@@ -194,7 +194,7 @@ func checkSignPath(ctx context.Context, certUser, number string, rep *CheckRepor
 	// Список сертификатов: старый tid [data-testid^="certifcateCard_"] в новом виджете
 	// пропал — если его нет, выбираем сертификат по тексту «Действует до».
 	if err := waitForJS(ctx, `document.querySelector('[data-testid^="certifcateCard_"]') !== null`, 20*time.Second); err != nil {
-		if fb := clickCertByText(ctx); !strings.HasPrefix(fb, "CLICKED") {
+		if fb := clickCertCard(ctx); !strings.HasPrefix(fb, "CLICKED") {
 			return fmt.Errorf("certificate modal: %w (по тексту: %s)", err, fb)
 		}
 		log.Printf("SIGN-DEBUG %s: сертификат выбран по тексту «Действует до»", number)
