@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/chromedp/chromedp"
@@ -182,34 +183,43 @@ func checkSignPath(ctx context.Context, certUser, number string, rep *CheckRepor
 		var s = f.querySelector('[data-tid="Sign"]');
 		return s ? (s.tagName === 'BUTTON' ? s : (s.querySelector('button') || s)) : null;
 	})()`
-	if err := clickAtCenter(ctx, signBtnJS); err != nil {
-		return fmt.Errorf("click Sign: %w", err)
+	if err := reactClickEl(ctx, signBtnJS); err != nil {
+		// фолбэк: в новой разметке у кнопки в футере нет data-tid="Sign"
+		if res := clickByTextJS(ctx, "Подписать"); !strings.HasPrefix(res, "CLICKED") {
+			return fmt.Errorf("click Sign: %w (по тексту: %s)", err, res)
+		}
+		log.Printf("SIGN-DEBUG %s: «Подписать» нажата по тексту", number)
 	}
 
-	if err := waitForJS(ctx, `document.querySelector('[data-testid^="certifcateCard_"]') !== null`, 30*time.Second); err != nil {
-		return fmt.Errorf("certificate modal: %w", err)
-	}
-	rep.Selectors = append(rep.Selectors,
-		checkOne(ctx, "certificate list", `[data-testid^="certifcateCard_"]`),
-	)
-
-	// Проверяем, что нужный сертификат присутствует в модалке.
-	certFound := false
-	if err := chromedp.Run(ctx, chromedp.Evaluate(fmt.Sprintf(
-		`(function(user){
-			var certs = document.querySelectorAll('[data-testid^="certifcateCard_"]');
-			for(var i=0;i<certs.length;i++){
-				if(certs[i].textContent.indexOf(user) !== -1) return true;
-			}
-			return false;
-		})(%q)`, certUser), &certFound)); err != nil {
-		return fmt.Errorf("check certificate presence: %w", err)
-	}
-	rep.Selectors = append(rep.Selectors,
-		SelectorCheck{Name: "certificate=" + certUser, Found: certFound, Count: boolInt(certFound)},
-	)
-	if !certFound {
-		return fmt.Errorf("сертификат %q не найден в модалке выбора", certUser)
+	// Список сертификатов: старый tid [data-testid^="certifcateCard_"] в новом виджете
+	// пропал — если его нет, выбираем сертификат по тексту «Действует до».
+	if err := waitForJS(ctx, `document.querySelector('[data-testid^="certifcateCard_"]') !== null`, 20*time.Second); err != nil {
+		if fb := clickCertByText(ctx); !strings.HasPrefix(fb, "CLICKED") {
+			return fmt.Errorf("certificate modal: %w (по тексту: %s)", err, fb)
+		}
+		log.Printf("SIGN-DEBUG %s: сертификат выбран по тексту «Действует до»", number)
+	} else {
+		rep.Selectors = append(rep.Selectors,
+			checkOne(ctx, "certificate list", `[data-testid^="certifcateCard_"]`),
+		)
+		// Проверяем, что нужный сертификат присутствует в модалке.
+		certFound := false
+		if err := chromedp.Run(ctx, chromedp.Evaluate(fmt.Sprintf(
+			`(function(user){
+				var certs = document.querySelectorAll('[data-testid^="certifcateCard_"]');
+				for(var i=0;i<certs.length;i++){
+					if(certs[i].textContent.indexOf(user) !== -1) return true;
+				}
+				return false;
+			})(%q)`, certUser), &certFound)); err != nil {
+			return fmt.Errorf("check certificate presence: %w", err)
+		}
+		rep.Selectors = append(rep.Selectors,
+			SelectorCheck{Name: "certificate=" + certUser, Found: certFound, Count: boolInt(certFound)},
+		)
+		if !certFound {
+			return fmt.Errorf("сертификат %q не найден в модалке выбора", certUser)
+		}
 	}
 
 	// Останавливаемся, ничего не подписываем — закрываем всё ESC.
