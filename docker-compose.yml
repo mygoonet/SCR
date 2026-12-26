@@ -10,6 +10,9 @@ services:
       - /var/opt/cprocsp:/var/opt/cprocsp
       - /etc/opt/cprocsp:/etc/opt/cprocsp
       - /opt/kontur.plugin:/opt/kontur.plugin
+      # --load-extension указывает на /opt/kontur-plugin, а в образе этого каталога нет
+      # (расширение не грузится → Контур виснет после «Подписать»). Берём из репозитория.
+      - ./ext/kontur-plugin:/opt/kontur-plugin:ro
       - /etc/chromium:/etc/chromium
       # Chromium-Gost ищет манифесты native messaging в /etc/opt/chrome (как Google Chrome);
       # без него расширение не находит kontur.plugin.host, и Контур висит после «Подписать».
