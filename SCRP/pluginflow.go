@@ -339,6 +339,16 @@ func pfSignFlow(ctx context.Context, number string, watchSec int) error {
 		fmt.Println("body:", pfEvalStr(ctx, `(document.body? (document.body.innerText||'').replace(/\s+/g,' ').trim().slice(0,900) : 'NO BODY')`))
 		return fmt.Errorf("не выбран носитель «Перевозчик»")
 	}
+	// В эталоне браузер стартует с чистого box-selection, где список открыт на
+	// вкладке «На подпись». Внутри монитора SPA сохраняет предыдущую вкладку
+	// (монитор ходит по «В пути»/«Архив»), и нужной накладной в таблице нет —
+	// жмём вкладку явно.
+	tab := pfEvalStr(ctx, `(function(){
+		var els=document.querySelectorAll('[role="tab"],[data-tid="Tabs__rootElement"],[data-tid="TabLink"],a,button');
+		for(var i=0;i<els.length;i++){ if((els[i].textContent||'').replace(/\s+/g,' ').trim()==='На подпись'){ els[i].click(); return 'ok'; } }
+		return 'no_tab';})()`)
+	log.Printf("PluginFlow: вкладка «На подпись»: %s", tab)
+	chromedp.Run(ctx, chromedp.Sleep(3*time.Second))
 	if err := pfWaitJS(ctx, `document.querySelectorAll('[data-tid="TableRow"]').length > 0`, 60*time.Second); err != nil {
 		fmt.Println("body:", pfEvalStr(ctx, `(document.body? (document.body.innerText||'').replace(/\s+/g,' ').trim().slice(0,900) : 'NO BODY')`))
 		return fmt.Errorf("таблица: %w", err)
