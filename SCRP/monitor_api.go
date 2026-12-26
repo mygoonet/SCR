@@ -814,6 +814,11 @@ func MonitorAPI(browser *Browser, cfg Config, tel *TelegramClient, cmdCh <-chan 
 		}
 		cs = startTransportationsCapture(ctx)
 		sessionStartedAt = time.Now()
+		// Проверка Контур.Плагина до первой попытки подписи (шаг 0 из pluginsetup):
+		// если страница не получает ответ на crypto.getCryptoProviders, подпись
+		// гарантированно упрётся в «Готовим документ», и дешевле увидеть это на
+		// старте сессии, чем через 12 минут таймаута попытки.
+		logPluginDiagnosic(ctx, tel, "startSession")
 		return nil
 	}
 
