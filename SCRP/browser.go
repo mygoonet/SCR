@@ -127,6 +127,9 @@ func (b *Browser) allocate() bool {
 	// После смерти/убийства процесса хрома в профиле остаётся SingletonLock —
 	// новая инстанция на нём не поднимется.
 	cleanStaleLock(b.cfg.UserDataDir)
+	// Манифест нативного хоста Контур.Плагина нужен в профиле, иначе страница
+	// получает «Specified native messaging host not found».
+	ensureNMHManifest(b.cfg.UserDataDir)
 
 	filteredLogger := func(format string, v ...any) {
 		if strings.Contains(format, "unhandled node event") {
