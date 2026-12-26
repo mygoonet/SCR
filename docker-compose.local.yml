@@ -1,0 +1,6 @@
+# Локальный оверрайд: профиль браузера берётся из домашнего каталога, а не /root.
+# Запуск: docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
+services:
+  scr:
+    volumes:
+      - /home/visa/.config/chromium-gost-scrp:/home/app/.config/chromium-gost-scrp

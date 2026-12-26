@@ -84,9 +84,14 @@ func ensureNMHManifest(userDataDir string) {
 	}
 
 	wrote := 0
+	// ВАЖНО (fixstart.md): Chromium-Gost читает манифест из системных каталогов
+	// (файл в корне каталога); подкаталоги по id расширения он не сканирует.
 	for _, dir := range []string{
-		filepath.Join(userDataDir, "NativeMessagingHosts", konturExtID),
-		filepath.Join(userDataDir, "Default", "NativeMessagingHosts", konturExtID),
+		"/etc/chromium/native-messaging-hosts",
+		"/etc/opt/chrome/native-messaging-hosts",
+		"/etc/chromium-gost/native-messaging-hosts",
+		filepath.Join(userDataDir, "NativeMessagingHosts"),
+		filepath.Join(userDataDir, "Default", "NativeMessagingHosts"),
 	} {
 		p := filepath.Join(dir, "kontur.plugin.json")
 		if old, err := os.ReadFile(p); err == nil && string(old) == string(body) {

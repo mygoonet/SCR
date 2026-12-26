@@ -95,20 +95,15 @@ func run(browser string, probe, vlog, loadext, all, keep bool, number string, wa
 		fmt.Println("chmod не сделан (нужен root):", err)
 	}
 
-	ids, err := extensionIDs(userDataDir)
-	if err != nil {
-		return fmt.Errorf("профиль: %w", err)
-	}
+	ids, _ := extensionIDs(userDataDir)
 	if len(ids) == 0 {
-		return fmt.Errorf("в %s нет ни одного unpacked-расширения", filepath.Join(userDataDir, "Default", "Extensions"))
+		ids = []string{konturID}
 	}
 	fmt.Printf("расширения в профиле: %v\n", ids)
-
 	origins := make([]string, 0, len(ids))
 	for _, id := range ids {
 		origins = append(origins, "chrome-extension://"+id+"/")
 	}
-
 	body, err := json.MarshalIndent(nmManifest{
 		Name:           hostName,
 		Path:           hostBin,
@@ -119,100 +114,48 @@ func run(browser string, probe, vlog, loadext, all, keep bool, number string, wa
 		return fmt.Errorf("marshal манифеста: %w", err)
 	}
 
-	// Кандидаты: порядок = от самых вероятных для chromium-gost к общим.
-	// Сначала каталог под id самого Контур.Плагина — NMH-каталог профиля ищется по id
-	// вызывающего расширения.
-	var order []string
-	for _, id := range ids {
-		if id == konturID {
-			order = append([]string{id}, order...)
-		} else {
-			order = append(order, id)
-		}
-	}
-	var cands []string
-	for _, id := range order {
-		cands = append(cands,
-			filepath.Join(userDataDir, "NativeMessagingHosts", id),
-			filepath.Join(userDataDir, "Default", "NativeMessagingHosts", id))
-	}
-	cands = append(cands,
-		filepath.Join(home, ".config/chromium-gost/NativeMessagingHosts"),
-		"/etc/chromium-gost/native-messaging-hosts",
-		"/opt/chromium-gost/native-messaging-hosts",
-		"/opt/chromium-gost/extensions",
-		filepath.Join(userDataDir, "NativeMessagingHosts"),
-		filepath.Join(userDataDir, "Default", "NativeMessagingHosts"),
+	// ВАЖНО (fixstart.md): Chromium-Gost читает манифест из системных каталогов
+	// (файл в корне каталога), а не из подкаталогов по id расширения. Подкаталоги
+	// <профиль>/NativeMessagingHosts/<id>/ Chrome не сканирует, а clearManifests
+	// стирал системный манифест деба — после этого плагин терялся. Системные
+	// манифесты больше не удаляем, только дописываем свой.
+	dirs := []string{
 		"/etc/chromium/native-messaging-hosts",
 		"/etc/opt/chrome/native-messaging-hosts",
-		"/usr/lib/chromium/native-messaging-hosts",
-		filepath.Join(home, ".config/chromium/NativeMessagingHosts"),
-		filepath.Join(home, ".config/google-chrome/NativeMessagingHosts"),
-	)
-
-	if all {
-		if !keep {
-			clearManifests(cands)
-			for _, dir := range cands {
-				if err := writeManifest(dir, body); err != nil {
-					fmt.Printf("%s: %v\n", dir, err)
-					continue
-				}
-				fmt.Println("manifest:", filepath.Join(dir, hostName+".json"))
-			}
-		}
-		if number != "" {
-			return probeAndSign(browser, loadext, vlog, number, watchSec)
-		}
-		resp, err := probeOnce(browser, loadext, vlog)
-		fmt.Println("ответ:", resp)
-		if err != nil {
-			fmt.Println("прогон:", err)
-		}
-		return nil
+		"/etc/chromium-gost/native-messaging-hosts",
+		"/opt/chromium-gost/native-messaging-hosts",
+		filepath.Join(userDataDir, "NativeMessagingHosts"),
+		filepath.Join(userDataDir, "Default", "NativeMessagingHosts"),
+		filepath.Join(home, ".config/chromium-gost/NativeMessagingHosts"),
 	}
-
-	if !probe {
-		clearManifests(cands)
-		for _, dir := range cands {
+	if !keep {
+		for _, dir := range dirs {
 			if err := writeManifest(dir, body); err != nil {
 				fmt.Printf("%s: %v\n", dir, err)
 				continue
 			}
 			fmt.Println("manifest:", filepath.Join(dir, hostName+".json"))
 		}
+	}
+
+	if number != "" {
+		return probeAndSign(browser, loadext, vlog, number, watchSec)
+	}
+	if !probe {
 		fmt.Println("DONE (без прогона браузера)")
 		return nil
 	}
-
-	for _, dir := range cands {
-		clearManifests(cands)
-		if err := writeManifest(dir, body); err != nil {
-			fmt.Printf("пропуск %s: %v\n", dir, err)
-			continue
-		}
-		fmt.Println("=== пробуем каталог:", dir, "===")
-		resp, err := probeOnce(browser, loadext, vlog)
-		fmt.Println("ответ:", resp)
-		if err != nil {
-			fmt.Println("прогон:", err)
-		}
-		if resp != "" && !strings.Contains(resp, "not found") && !strings.Contains(resp, "\\\"error\\\"") {
-			clearManifests(cands)
-			if err := writeManifest(dir, body); err != nil {
-				return fmt.Errorf("записать найденный манифест: %w", err)
-			}
-			fmt.Println("НАЙДЕНО: браузер видит хост из", dir)
-			return nil
-		}
+	resp, err := probeOnce(browser, loadext, vlog)
+	fmt.Println("ответ:", resp)
+	if err != nil {
+		fmt.Println("прогон:", err)
 	}
-	clearManifests(cands)
-	for _, dir := range cands {
-		if err := writeManifest(dir, body); err != nil {
-			fmt.Printf("%s: %v\n", dir, err)
-		}
+	// ВАЖНО: пустой ответ [] — НЕ успех (плагин не ответил вовсе); успех — только
+	// список криптопровайдеров в result.
+	if !strings.Contains(resp, "result") {
+		return fmt.Errorf("плагин не отдал список криптопровайдеров: %s", oneLine(resp, 200))
 	}
-	fmt.Println("ни один каталог не подошёл")
+	fmt.Println("НАЙДЕНО: плагин видит криптопровайдеры")
 	return nil
 }
 
