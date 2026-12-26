@@ -826,6 +826,9 @@ func MonitorAPI(browser *Browser, cfg Config, tel *TelegramClient, cmdCh <-chan 
 	var cs *captureState
 	sessionStartedAt := time.Now()
 	restartCount := 0
+	// Эталонная подпись одной накладные (PLUGIN_SIGN) выполняется один раз за
+	// запуск процесса, а не на каждом перезапуске сессии.
+	pluginSignDone := false
 
 	// startSession создает новую сессию, инициализирует и включает fetch-перехват.
 	// captureState создаётся заново на каждую сессию: RequestID из старой
@@ -844,6 +847,24 @@ func MonitorAPI(browser *Browser, cfg Config, tel *TelegramClient, cmdCh <-chan 
 		// гарантированно упрётся в «Готовим документ», и дешевле увидеть это на
 		// старте сессии, чем через 12 минут таймаута попытки.
 		logPluginDiagnosic(ctx, tel, "startSession")
+
+		// «Просто подпись» ровно тем кодом, которым подписывает pluginsetup:
+		// SCRP/pluginflow.go перенесён из cmd/pluginsetup/main.go без изменений
+		// логики. Один раз за процесс, сразу после проверки плагина.
+		if cfg.PluginSign != "" && !pluginSignDone {
+			pluginSignDone = true
+			log.Printf("PluginFlow: запускаю эталонную подпись %s (наблюдение %ds)", cfg.PluginSign, cfg.PluginSignWatch)
+			if err := pfInstallHook(ctx); err != nil {
+				log.Printf("PluginFlow: хук на новые документы: %v", err)
+			}
+			if err := pfSignFlow(ctx, cfg.PluginSign, cfg.PluginSignWatch); err != nil {
+				log.Printf("PluginFlow: %s: %v", cfg.PluginSign, err)
+				if tel != nil {
+					tel.Sendf("⚠️ PluginFlow %s: %v", cfg.PluginSign, err)
+				}
+			}
+			log.Printf("PluginFlow: эталонный путь для %s завершён", cfg.PluginSign)
+		}
 		return nil
 	}
 

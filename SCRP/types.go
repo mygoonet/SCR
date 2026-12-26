@@ -1,6 +1,10 @@
 package SCRP
 
-import "os"
+import (
+	"log"
+	"os"
+	"strconv"
+)
 
 type DeliveryNote struct {
 	Number           string `json:"number"`
@@ -37,6 +41,13 @@ type Config struct {
 	// в headless=new расширение не поднимается). details: fixdocker.md
 	ExtLoadPath string
 
+	// PluginSign — номер ОДНОЙ накладной, которую после инициализации сессии и
+	// проверки Контур.Плагина надо подписать эталонным путём из pluginsetup
+	// (SCRP/pluginflow.go). Пусто = обычный монитор. PluginSignWatch — секунды
+	// наблюдения после кликов (в pluginsetup --watch).
+	PluginSign      string
+	PluginSignWatch int
+
 	TelegramToken string
 	TelegramChat  string
 	SOCKS5        string
@@ -45,14 +56,16 @@ type Config struct {
 
 func ConfigFromEnv() Config {
 	cfg := Config{
-		UserDataDir:   os.Getenv("USER_DATA_DIR"),
-		ChromePath:    os.Getenv("CHROME_PATH"),
-		CertUser:      os.Getenv("CERT_USER"),
-		ExtLoadPath:   os.Getenv("EXT_LOAD_PATH"),
-		TelegramToken: os.Getenv("TG_TOKEN"),
-		TelegramChat:  os.Getenv("TG_CHAT"),
-		SOCKS5:        os.Getenv("SOCKS5"),
-		WebAddr:       os.Getenv("WEB_ADDR"),
+		UserDataDir:     os.Getenv("USER_DATA_DIR"),
+		ChromePath:      os.Getenv("CHROME_PATH"),
+		CertUser:        os.Getenv("CERT_USER"),
+		ExtLoadPath:     os.Getenv("EXT_LOAD_PATH"),
+		PluginSign:      os.Getenv("PLUGIN_SIGN"),
+		PluginSignWatch: envInt("PLUGIN_SIGN_WATCH", 90),
+		TelegramToken:   os.Getenv("TG_TOKEN"),
+		TelegramChat:    os.Getenv("TG_CHAT"),
+		SOCKS5:          os.Getenv("SOCKS5"),
+		WebAddr:         os.Getenv("WEB_ADDR"),
 	}
 
 	if cfg.TelegramToken == "" {
@@ -69,4 +82,18 @@ func ConfigFromEnv() Config {
 	}*/
 
 	return cfg
+}
+
+// envInt читает целочисленную переменную окружения с дефолтом.
+func envInt(name string, def int) int {
+	v := os.Getenv(name)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		log.Printf("env: %s=%q не число, беру %d", name, v, def)
+		return def
+	}
+	return n
 }
