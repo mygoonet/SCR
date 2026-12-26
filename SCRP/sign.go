@@ -101,6 +101,28 @@ func jsClickText(ctx context.Context, text, mode string) string {
 	return evalJS(ctx, js)
 }
 
+// jsClickTextWait ждёт, пока кнопка с текстом text станет доступной, и кликает.
+// Виджет Контюра делает «Выбрать»/«Сохранить» enabled не сразу: после выбора
+// сертификата он проверяет цепочку и ключ через плагин (на VPS — десятки секунд),
+// и всё это время кнопка disabled. Одиночной попытки (как в pluginsetup) хватало
+// только потому, что модалка открывалась быстро. reclick (может быть nil) — что
+// перекликнуть, если через ~20 с кнопка всё ещё disabled (карточка сертификата).
+func jsClickTextWait(ctx context.Context, text, mode string, timeout time.Duration, reclick func()) string {
+	deadline := time.Now().Add(timeout)
+	res := ""
+	for attempt := 1; ; attempt++ {
+		res = jsClickText(ctx, text, mode)
+		if strings.HasPrefix(res, "CLICKED") || time.Now().After(deadline) {
+			return res
+		}
+		if reclick != nil && attempt%10 == 0 {
+			log.Printf("SIGN-DEBUG «%s» всё ещё %s — повторяем выбор сертификата", text, res)
+			reclick()
+		}
+		chromedp.Run(ctx, chromedp.Sleep(2*time.Second))
+	}
+}
+
 // clickCertCard выбирает сертификат в модалке: самый вложенный элемент с текстом
 // «Действует до» -> ближайший кликабельный предок -> радио/строка.
 // (Карточки [data-testid^="certifcateCard_"] в новом виджете нет.)
@@ -244,6 +266,7 @@ func clickAtCenter(ctx context.Context, findJS string) error {
 // waitForJS ждёт, пока JS-условие станет true.
 func waitForJS(ctx context.Context, js string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
+	var lastErr error
 	for time.Now().Before(deadline) {
 		var ok bool
 		// ВАЖНО (VPS, 2026-12-25): один Evaluate может зависнуть навсегда (рендерер
@@ -252,24 +275,36 @@ func waitForJS(ctx context.Context, js string, timeout time.Duration) error {
 		err := chromedp.Run(cctx, chromedp.Evaluate(js, &ok))
 		cancel()
 		if err != nil {
-			return err
+			// На загруженном VPS (2 ядра, 4 ГБ, swap) один Evaluate просто не успевает
+			// за 8 с. Считывать это как отказ шага нельзя — виджет сертификатов
+			// поднимается минутами и шаг валился с «context deadline exceeded».
+			// Ждём до общего дедлайна, ошибку сохраняем.
+			lastErr = err
+			chromedp.Run(ctx, chromedp.Sleep(time.Second))
+			continue
 		}
 		if ok {
 			return nil
 		}
 		chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond))
 	}
+	if lastErr != nil {
+		return fmt.Errorf("timeout %s waiting for: %s: %w", timeout, js, lastErr)
+	}
 	return fmt.Errorf("timeout %s waiting for: %s", timeout, js)
 }
 
 // openRowMenu открывает меню "три точки" в строке накладной с номером number.
 func openRowMenu(ctx context.Context, number string) error {
+	// Номер сверяется без пробелов вообще: API отдаёт его с хвостовыми пробелами
+	// («000035227   »), а в таблице он может быть разбит переносами.
+	number = strings.Join(strings.Fields(number), "")
 	var res string
 	if err := chromedp.Run(ctx, chromedp.Evaluate(fmt.Sprintf(`(function(num) {
     var nums = document.querySelectorAll('[data-tid="WaybillNumber"]');
 
     for (var i = 0; i < nums.length; i++) {
-        if (nums[i].textContent.trim() === num) {
+        if (nums[i].textContent.replace(/\s+/g, '') === num) {
             // 1. Поднимаемся до TR
             var tr = nums[i].closest('[data-tid="TableRow"]');
             if (!tr) return 'no table row';
@@ -383,15 +418,15 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 	// потом успех) — как в pluginsetup: при таймауте повторяем клик native-клик
 	// и ждём суммарно ~90 секунд.
 	certSel := `document.querySelector('[data-testid^="certifcateCard_"]') !== null || /Действует до/.test(document.body.innerText)`
-	if err := waitForJS(ctx, certSel, 30*time.Second); err != nil {
+	if err := waitForJS(ctx, certSel, 90*time.Second); err != nil {
 		if again := clickSignJS(ctx, "native"); again != "" {
 			log.Printf("SIGN-DEBUG %s: native-клик «Подписать»: %s", number, again)
-			if err := waitForJS(ctx, certSel, 30*time.Second); err != nil {
+			if err := waitForJS(ctx, certSel, 90*time.Second); err != nil {
 				log.Printf("SIGN-DEBUG %s: модалка сертификата так и не появилась: %v", number, err)
 			}
 		}
 	}
-	if err := waitForJS(ctx, certSel, 60*time.Second); err != nil {
+	if err := waitForJS(ctx, certSel, 120*time.Second); err != nil {
 		takeScreenshot(ctx, number+"_certmodal_fail")
 		return fmt.Errorf("certificate modal: %w (page: %s)", err, bodyDump(ctx, 600))
 	}
@@ -403,7 +438,7 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 	}
 	log.Printf("SIGN-DEBUG %s: сертификат: %s", number, card)
 	chromedp.Run(ctx, chromedp.Sleep(1500*time.Millisecond))
-	choose := jsClickText(ctx, "Выбрать", "both")
+	choose := jsClickTextWait(ctx, "Выбрать", "both", 90*time.Second, func() { clickCertCard(ctx) })
 	if !strings.HasPrefix(choose, "CLICKED") {
 		return fmt.Errorf("кнопка «Выбрать»: %s", choose)
 	}
@@ -425,7 +460,7 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 	}
 	log.Printf("SIGN-DEBUG %s: доверенность: %s", number, poa)
 	chromedp.Run(ctx, chromedp.Sleep(1500*time.Millisecond))
-	saved := jsClickText(ctx, "Сохранить", "both")
+	saved := jsClickTextWait(ctx, "Сохранить", "both", 60*time.Second, nil)
 	if !strings.HasPrefix(saved, "CLICKED") {
 		saved = evalJS(ctx, reactClickDef+`(function(){
 			var b=document.querySelector('[data-tid="continue-with-poa-button"]');
@@ -455,49 +490,52 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 	return nil
 }
 
-// signResultJS возвращает 'ERROR:<текст ошибки>', 'OPEN' (модалка ещё открыта)
-// или 'CLOSED' (модалки нет, ошибки не видно).
+// signResultJS возвращает 'SUCCESS:<текст>' (Контур подтвердил подпись),
+// 'ERROR:<текст ошибки>', 'OPEN' (модалка ещё открыта) или 'CLOSED' (модалки нет).
+// У у спехе пишет именно Контур: в обоих рабочих прогонах (голый хост и
+// контейнер) модалка показывала «Накладная успешно подписана». Закрытия
+// модалки без этого текста подтверждением не считается.
 const signResultJS = `(function(){
 	var t = (document.body && document.body.innerText) || '';
-	var marks = ['Не удалось подписать', 'Не удалось создать подпись',
-	             'Повторите попытку', 'Плагин не установлен',
-	             'Не удалось подключиться к плагину'];
+	var low = t.toLowerCase();
+	var ok = ['успешно подписан','подписан успешно','документ подписан'];
+	for (var o=0;o<ok.length;o++){
+		var k = low.indexOf(ok[o]);
+		if (k !== -1) return 'SUCCESS:' + t.slice(Math.max(0,k-80), k+120).replace(/\s+/g,' ');
+	}
+	var marks = ['не удалось подписать', 'не удалось создать подпись',
+	             'повторите попытку', 'плагин не установлен',
+	             'не удалось подключиться к плагину'];
 	for (var i=0;i<marks.length;i++){
-		var p = t.indexOf(marks[i]);
+		var p = low.indexOf(marks[i]);
 		if (p !== -1) return 'ERROR:' + t.slice(Math.max(0,p-60), p+160).replace(/\s+/g,' ');
 	}
 	var m = document.querySelector('[data-tid="Modal"][data-tid="root"], [role="dialog"]');
 	return m ? 'OPEN' : 'CLOSED';
 })()`
 
-// waitSignResult ждёт закрытия модалки подписания и одновременно ловит тост
-// об ошибке: если Контур сообщил, что подписать не удалось, возвращает ошибку
-// сразу, не дожидаясь таймаута.
+// waitSignResult ждёт подтверждения Конттура («успешно подписан») либо тоста об
+// ошибке. Закрытия модалки без текста успеха недостаточно: именно так сервис
+// рапортовал «подписано» на неподписанных накладных.
 func waitSignResult(ctx context.Context, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
+	lastErr := ""
 	for time.Now().Before(deadline) {
 		var res string
 		if err := chromedp.Run(ctx, chromedp.Evaluate(signResultJS, &res)); err != nil {
 			return fmt.Errorf("sign result check: %w", err)
 		}
-		if strings.HasPrefix(res, "ERROR:") {
-			return fmt.Errorf("подпись не создана: %s", strings.TrimSpace(strings.TrimPrefix(res, "ERROR:")))
-		}
-		if res == "CLOSED" {
-			// Модалка закрылась; тост может появиться на пару секунд позже.
-			for i := 0; i < 6; i++ {
-				chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond))
-				var again string
-				chromedp.Run(ctx, chromedp.Evaluate(signResultJS, &again))
-				if strings.HasPrefix(again, "ERROR:") {
-					return fmt.Errorf("подпись не создана: %s", strings.TrimSpace(strings.TrimPrefix(again, "ERROR:")))
-				}
-			}
+		if strings.HasPrefix(res, "SUCCESS:") {
+			log.Printf("Sign: Контур подтвердил подпись: %s", strings.TrimSpace(strings.TrimPrefix(res, "SUCCESS:")))
 			return nil
+		}
+		if strings.HasPrefix(res, "ERROR:") {
+			lastErr = strings.TrimSpace(strings.TrimPrefix(res, "ERROR:"))
+			return fmt.Errorf("подпись не создана: %s", lastErr)
 		}
 		chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond))
 	}
-	return fmt.Errorf("signing did not finish: timeout %s", timeout)
+	return fmt.Errorf("подпись не подтверждена Контуром за %s (последняя ошибка: %s)", timeout, lastErr)
 }
 
 // debugPopupText возвращает текст popup-меню (или маркер его отсутствия)

@@ -22,11 +22,10 @@ func cleanStaleLock(dir string) {
 
 func buildChromeOpts(cfg Config) []chromedp.ExecAllocatorOption {
 
-	return []chromedp.ExecAllocatorOption{
+	opts := []chromedp.ExecAllocatorOption{
 		chromedp.ExecPath(cfg.ChromePath),
 		chromedp.NoFirstRun,
 		chromedp.NoDefaultBrowserCheck,
-		chromedp.Headless,
 		chromedp.Flag("disable-gpu", true),
 		chromedp.Flag("no-sandbox", true),
 		chromedp.Flag("disable-dev-shm-usage", true),
@@ -53,6 +52,26 @@ func buildChromeOpts(cfg Config) []chromedp.ExecAllocatorOption {
 		chromedp.Flag("disk-cache-size", "0"),
 		chromedp.Flag("disable-application-cache", true),
 	}
+
+	// Контур.Плагин (native messaging + модальный выбор сертификата) в headless=new
+	// не поднимается: без --load-extension и с Headless расширение не грузится,
+	// хост kontur.plugin не запускается, и модалка сертификатов не появляется —
+	// подписание висит до таймаута «certificate modal». Поэтому при EXT_LOAD_PATH
+	// браузер идёт с X (Xvfb в образе, DISPLAY=:99) и с расширением, точь-в-точь
+	// как рабочий прогон pluginsetup. details: fixdocker.md
+	if cfg.ExtLoadPath != "" {
+		if _, err := os.Stat(cfg.ExtLoadPath); err != nil {
+			log.Printf("chrome: EXT_LOAD_PATH=%s недоступен: %v — переключаемся в headless без расширения", cfg.ExtLoadPath, err)
+			opts = append(opts, chromedp.Headless)
+			return opts
+		}
+		log.Printf("chrome: расширение Контур.Плагина грузится из %s (X: DISPLAY=%s)", cfg.ExtLoadPath, os.Getenv("DISPLAY"))
+		return append(opts,
+			chromedp.Flag("enable-extensions", true),
+			chromedp.Flag("load-extension", cfg.ExtLoadPath),
+		)
+	}
+	return append(opts, chromedp.Headless)
 }
 
 type Browser struct {

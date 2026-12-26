@@ -46,6 +46,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/* \
     && ls -l /opt/kontur.plugin/kontur.plugin.host /etc/opt/chrome/native-messaging-hosts/kontur.plugin.json
 
+# Контур.Плагин как распакованное расширение: браузер грузит его --load-extension
+# (в headless=new расширение не поднимается, поэтому при EXT_LOAD_PATH scr идёт
+# с Xvfb). Без него модалка выбора сертификата не появляется. details: fixdocker.md
+COPY ext/kontur-plugin /opt/kontur-plugin
+
 COPY --from=builder /scr /usr/local/bin/scr
 COPY --from=builder /src/frontend/dist /frontend/dist
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
@@ -55,6 +60,7 @@ RUN mkdir -p /home/app/.config/chromium-gost-scrp
 
 ENV CHROME_PATH=/opt/chromium-gost/chromium-gost
 ENV USER_DATA_DIR=/home/app/.config/chromium-gost-scrp
+ENV EXT_LOAD_PATH=/opt/kontur-plugin
 ENV CERT_USER="Сичкарук Евгений Александрович"
 # Диалог Контур.Плагина рисуется через GTK — нужен X (см. entrypoint.sh).
 ENV DISPLAY=:99
