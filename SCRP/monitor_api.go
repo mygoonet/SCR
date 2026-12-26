@@ -251,16 +251,41 @@ var (
 // Возвращает captureState, привязанный к этой сессии/ctx: весь последующий
 // код (FetchNotesAPI/continuePaused) для этой сессии должен использовать
 // именно его, а не какое-либо общее состояние.
+// enableCapturePattern включает перехват ответов */transportations* (общий код
+// для startTransportationsCapture и для возвращения перехвата после подписи).
+func enableCapturePattern(c context.Context) error {
+	return fetch.Enable().
+		WithPatterns([]*fetch.RequestPattern{{
+			URLPattern:   "*transportations*",
+			RequestStage: fetch.RequestStageResponse,
+		}}).Do(c)
+}
+
+// pauseTransportationsCapture снимает CDP-перехват запросов и возвращает функцию,
+// которая его включает обратно. Нужно на время подписания: паттерн
+// "*transportations*" ставит подходящие запросы на паузу на стадии Response, а
+// шаги Контюра после «Сохранить» идут именно по этим путям. В эталонном ручном
+// прогоне (cmd/pluginsetup, перехвата нет) GET /api/crypto-signing/operations/...
+// и POST /documents/recipient-primary-signatures уходят, в сервисе — нет
+// (26.12.2026, 000035226 «Накладная успешно подписана» только вручную).
+func pauseTransportationsCapture(ctx context.Context) func() {
+	if err := chromedp.Run(ctx, chromedp.ActionFunc(func(c context.Context) error {
+		return fetch.Disable().Do(c)
+	})); err != nil {
+		log.Printf("перехват: снять не удалось: %v", err)
+		return func() {}
+	}
+	return func() {
+		if err := chromedp.Run(ctx, chromedp.ActionFunc(enableCapturePattern)); err != nil {
+			log.Printf("перехват: включить обратно не удалось: %v", err)
+		}
+	}
+}
+
 func startTransportationsCapture(ctx context.Context) *captureState {
 	cs := newCaptureState()
 
-	if err := chromedp.Run(ctx, chromedp.ActionFunc(func(c context.Context) error {
-		return fetch.Enable().
-			WithPatterns([]*fetch.RequestPattern{{
-				URLPattern:   "*transportations*",
-				RequestStage: fetch.RequestStageResponse,
-			}}).Do(c)
-	})); err != nil {
+	if err := chromedp.Run(ctx, chromedp.ActionFunc(enableCapturePattern)); err != nil {
 		log.Printf("startTransportationsCapture: fetch.Enable: %v", err)
 	}
 

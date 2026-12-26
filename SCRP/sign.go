@@ -371,6 +371,12 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 	// ни одного вызова). Перехват ставится на попытку, потому что перезагрузка
 	// страницы его сбрасывает.
 	log.Printf("SIGN-DEBUG %s: перехват страницы: %s", number, installSignHook(ctx))
+	// На время подписи снимаем CDP-перехват */transportations*: без него в
+	// эталонном прогоне шаги crypto-signing/operations и
+	// recipient-primary-signatures уходят, а с ним обрываются сразу после
+	// POST .../documents/title (26.12.2026).
+	restoreCapture := pauseTransportationsCapture(ctx)
+	defer restoreCapture()
 
 	if err := waitForTableRows(ctx); err != nil {
 		return err
