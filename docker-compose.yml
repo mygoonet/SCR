@@ -11,6 +11,9 @@ services:
       - /etc/opt/cprocsp:/etc/opt/cprocsp
       - /opt/kontur.plugin:/opt/kontur.plugin
       - /etc/chromium:/etc/chromium
+      # Chromium-Gost ищет манифесты native messaging в /etc/opt/chrome (как Google Chrome);
+      # без него расширение не находит kontur.plugin.host, и Контур висит после «Подписать».
+      - /etc/opt/chrome/native-messaging-hosts:/etc/opt/chrome/native-messaging-hosts:ro
       - /root/chromium-profile:/home/app/.config/chromium-gost-scrp
     environment:
       - LD_LIBRARY_PATH=/opt/cprocsp/lib/amd64
