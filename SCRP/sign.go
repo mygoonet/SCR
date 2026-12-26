@@ -382,7 +382,7 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 	// (бывало ~2.5 минуты: сначала «не удалось получить список криптопровайдеров»,
 	// потом успех) — как в pluginsetup: при таймауте повторяем клик native-клик
 	// и ждём суммарно ~90 секунд.
-	certSel := `document.querySelector('[data-testid^="certifcateCard_"]) !== null || /Действует до/.test(document.body.innerText)`
+	certSel := `document.querySelector('[data-testid^="certifcateCard_"]') !== null || /Действует до/.test(document.body.innerText)`
 	if err := waitForJS(ctx, certSel, 30*time.Second); err != nil {
 		if again := clickSignJS(ctx, "native"); again != "" {
 			log.Printf("SIGN-DEBUG %s: native-клик «Подписать»: %s", number, again)
