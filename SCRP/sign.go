@@ -406,12 +406,19 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 		takeScreenshot(ctx, number+"_sidepage_fail")
 		return fmt.Errorf("sign side page: %w", err)
 	}
+	// Снимок «до» клика «Подписать». Внимание: FullScreenshot перехватывает фокус
+	// (см. комментарий к takeScreenshot) — если после этого пропадёт сайдпейдж,
+	// снимок «до» надо убирать, а не чинить флоу.
+	takeScreenshot(ctx, number+"_before_sign")
 	clicked := clickSignJS(ctx, "synth")
 	if clicked == "" {
 		takeScreenshot(ctx, number+"_signbtn_fail")
 		return fmt.Errorf("кнопка «Подписать» не найдена: %s", bodyDump(ctx, 600))
 	}
 	log.Printf("SIGN-DEBUG %s: «Подписать»: %s", number, clicked)
+	// Снимок «после»: через 2 с — уже с модалкой «Выбор сертификата», если она поднялась.
+	chromedp.Run(ctx, chromedp.Sleep(2*time.Second))
+	takeScreenshot(ctx, number+"_after_sign")
 
 	// 4. Модалка сертификата. Виджет Контюра поднимает список сертификатов медленно
 	// (бывало ~2.5 минуты: сначала «не удалось получить список криптопровайдеров»,
