@@ -365,6 +365,12 @@ func takeScreenshot(ctx context.Context, name string) {
 // "Документы на подпись" сертификатом certUser.
 func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 	takeScreenshot(ctx, number+"_1_before")
+	// Перехват postMessage/XHR/console до начала кликов: текст модалки показывает
+	// только «Готовим документ», а нужно знать, слала ли страница запрос плагину
+	// после «Сохранить» (26.12.2026: висит на этом шаге, в логе kontur.plugin.host
+	// ни одного вызова). Перехват ставится на попытку, потому что перезагрузка
+	// страницы его сбрасывает.
+	log.Printf("SIGN-DEBUG %s: перехват страницы: %s", number, installSignHook(ctx))
 
 	if err := waitForTableRows(ctx); err != nil {
 		return err
@@ -487,7 +493,7 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 	// (например «gtk_init_check failed» в контейнере без X-дисплея), поэтому
 	// просто закрытия модалки недостаточно — иначе монитор рапортует
 	// «накладная подписана» ложно (2026-12-25, fixes/scrp-fix-2026-12-25.md).
-	if err := waitSignResult(ctx, 10*time.Minute); err != nil {
+	if err := waitSignResult(ctx, number, 10*time.Minute); err != nil {
 		// Скриншот здесь не берём: если страница Конттура занята криптооперацией,
 		// снимок сам вешается до дедлайна и съедает всё ожидание
 		// (2026-12-26: «screenshot …_signfail: context deadline exceeded»).
@@ -527,11 +533,12 @@ const signResultJS = `(function(){
 // waitSignResult ждёт подтверждения Конттура («успешно подписан») либо тоста об
 // ошибке. Закрытия модалки без текста успеха недостаточно: именно так сервис
 // рапортовал «подписано» на неподписанных накладных.
-func waitSignResult(ctx context.Context, timeout time.Duration) error {
+func waitSignResult(ctx context.Context, number string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	lastErr := ""
 	blocked := 0
 	lastModalLog := time.Time{}
+	lastHookLog := time.Now()
 	for time.Now().Before(deadline) {
 		// У опроса отдельный короткий дедлайн: во время криптооперации Контур
 		// занимает JS-поток страницы, и Evaluate не возвращает управления. Без этого
@@ -569,8 +576,16 @@ func waitSignResult(ctx context.Context, timeout time.Duration) error {
 			cancel2()
 			log.Printf("Sign: модалка открыта: %s", strings.TrimSpace(modal))
 		}
+		// Раз в минуту — что страница говорила плагину: единственный способ увидеть,
+		// был ли запрос crypto.sign вообще или Контур остановился на подготовке.
+		if time.Since(lastHookLog) >= time.Minute {
+			lastHookLog = time.Now()
+			log.Printf("Sign %s: перехват: %s", number, drainSignHook(ctx))
+		}
 		chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond))
 	}
+	// Перед сдачей — полный дамп перехвата за последние секунды.
+	log.Printf("Sign %s: перехват по итогу ожидания: %s", number, drainSignHook(ctx))
 	return fmt.Errorf("подпись не подтверждена Контуром за %s (последняя ошибка: %s)", timeout, lastErr)
 }
 
