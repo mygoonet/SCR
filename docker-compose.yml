@@ -5,21 +5,25 @@ services:
     volumes:
       - ./screenshots:/screenshots
       - ./tmp:/tmp
+      # Рабочий пример (docker-pluginsetup.sh) монтирует репозиторий в /src и грузит
+      # расширение Контур.Плагина оттуда: -extload /src/ext/kontur-plugin
+      - .:/src
       - /opt/chromium-gost:/opt/chromium-gost
       - /opt/cprocsp:/opt/cprocsp
       - /var/opt/cprocsp:/var/opt/cprocsp
       - /etc/opt/cprocsp:/etc/opt/cprocsp
       - /opt/kontur.plugin:/opt/kontur.plugin
-      # --load-extension указывает на /opt/kontur-plugin, а в образе этого каталога нет
-      # (расширение не грузится → Контур виснет после «Подписать»). Берём из репозитория.
-      - ./ext/kontur-plugin:/opt/kontur-plugin:ro
       - /etc/chromium:/etc/chromium
-      # Chromium-Gost ищет манифесты native messaging в /etc/opt/chrome (как Google Chrome);
-      # без него расширение не находит kontur.plugin.host, и Контур висит после «Подписать».
-      - /etc/opt/chrome/native-messaging-hosts:/etc/opt/chrome/native-messaging-hosts:ro
+      # Chromium-Gost читает манифесты native messaging из /etc/opt/chrome (как Google
+      # Chrome); без них расширение не находит kontur.plugin.host, и Контур виснет после
+      # «Подписать». Монтирования без :ro — хосту нужны chmod/запись (fixdocker.md §3).
+      - /etc/opt/chrome/native-messaging-hosts:/etc/opt/chrome/native-messaging-hosts
       - /root/chromium-profile:/home/app/.config/chromium-gost-scrp
     environment:
       - LD_LIBRARY_PATH=/opt/cprocsp/lib/amd64
+      # Путь к расширению задаём явно: в образе /opt/kontur-plugin отсутствует, а на него
+      # указывает дефолт кода, поэтому расширение раньше не загружалось.
+      - EXT_LOAD_PATH=/src/ext/kontur-plugin
     restart: unless-stopped
     ports:
       - "2000:2000"
