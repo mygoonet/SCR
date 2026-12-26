@@ -178,7 +178,12 @@ func initSession(ctx context.Context, cfg Config) error {
 		return network.SetBlockedURLs().WithURLPatterns([]*network.BlockPattern{
 			{URLPattern: "*://sentry.kontur.host/*", Block: true},
 			{URLPattern: "*://tp.kontur.ru/*", Block: true},
-			{URLPattern: "*://ntf.kontur.ru/*", Block: true},
+			// ntf.kontur.ru в этом списке быть НЕ должно (в отличие от sentry/tp):
+			// из перехвата страницы 26.12.2026 видно `Error: in scenario web fail to
+			// get data Failed to fetch (ntf.kontur.ru)` — крипто-виджет PlatformCrypto
+			// не получает с него данные подготовки, модалка намертво висит на
+			// «Готовим документ», а к kontur.plugin.host запрос не уходит вовсе.
+			// Список ниже полностью заменяет предыдущий, поэтому паттерн просто убран.
 		}).Do(ctx)
 	})); err != nil {
 		log.Printf("initSession: SetBlockedURLs: %v", err)
