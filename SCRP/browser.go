@@ -46,13 +46,14 @@ func buildChromeOpts(cfg Config) []chromedp.ExecAllocatorOption {
 		chromedp.Flag("disable-features", "Translate"),
 		chromedp.Flag("window-size", "1920,1080"),
 		chromedp.Flag("user-data-dir", cfg.UserDataDir),
-		// Кэш раньше отключали навсегда (disk-cache-size=0, disable-application-cache).
-		// В рабочем ручном прогоне pluginsetup таких флагов нет, и только сервис
-		// зависает на серверном шаге Конттура «Готовим документ», тогда как вручную
-		// та же накладная подписывается за ~30 секунд (2026-12-26, 000035224).
-		// false => chromedp вообще не передаёт флаг (allocate.go:139-142).
-		chromedp.Flag("disk-cache-size", false),
-		chromedp.Flag("disable-application-cache", false),
+		// Кэш отключён навсегда — свежий DOM на каждой перезагрузке,
+		// меньше гонок вида "элемент есть, но невидим".
+		// Не убирать: без этих двух флагов (депло 26.12 22:46) обе попытки —
+		// 000035224 и свежая 000035226 — намертво висят на «Готовим документ»,
+		// с ними 000035223 подписана за 22–32 с (22:31 и 22:38 того же дня).
+		// chromedp принимает только string или bool (int → "invalid exec pool flag").
+		chromedp.Flag("disk-cache-size", "0"),
+		chromedp.Flag("disable-application-cache", true),
 	}
 
 	// Контур.Плагин (native messaging + модальный выбор сертификата) в headless=new
