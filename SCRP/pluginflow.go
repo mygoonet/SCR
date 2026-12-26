@@ -344,9 +344,15 @@ func pfSignFlow(ctx context.Context, number string, watchSec int) error {
 	// (монитор ходит по «В пути»/«Архив»), и нужной накладной в таблице нет —
 	// жмём вкладку явно.
 	tab := pfEvalStr(ctx, `(function(){
-		var els=document.querySelectorAll('[role="tab"],[data-tid="Tabs__rootElement"],[data-tid="TabLink"],a,button');
-		for(var i=0;i<els.length;i++){ if((els[i].textContent||'').replace(/\s+/g,' ').trim()==='На подпись'){ els[i].click(); return 'ok'; } }
-		return 'no_tab';})()`)
+		var els=document.querySelectorAll('[role="tab"],[data-tid="Tabs__rootElement"],[data-tid="TabLink"],[data-tid="SegmentedControl"],a,button,span,li');
+		var seen=[];
+		for(var i=0;i<els.length;i++){
+			var t=(els[i].textContent||'').replace(/\s+/g,' ').trim();
+			if(!t||t.length>40) continue;
+			if(t.indexOf('На подпись')===0||t.indexOf('на подпись')===0){ els[i].click(); return 'ok:'+t; }
+			if(t.indexOf('одпис')!==-1&&seen.length<12) seen.push(t);
+		}
+		return 'no_tab; похоже: '+seen.join(' / ');})()`)
 	log.Printf("PluginFlow: вкладка «На подпись»: %s", tab)
 	chromedp.Run(ctx, chromedp.Sleep(3*time.Second))
 	if err := pfWaitJS(ctx, `document.querySelectorAll('[data-tid="TableRow"]').length > 0`, 60*time.Second); err != nil {
