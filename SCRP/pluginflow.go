@@ -353,6 +353,15 @@ func pfSignFlow(ctx context.Context, number string, watchSec int) error {
 			if(t.indexOf('одпис')!==-1&&seen.length<12) seen.push(t);
 		}
 		return 'no_tab; похоже: '+seen.join(' / ');})()`)
+	// Монитор перед работой с таблицей явно открывает <org>/carrier; после клика
+	// «Перевозчик» SPA попадает на дашборд, где список может быть в другом
+	// разделе — повторяем навигацию монитора (org берём из текущего URL).
+	base := pfEvalStr(ctx, `(function(){var m=location.pathname.match(/^\/([0-9a-f-]{36})\//);return m?('https://'+location.host+'/'+m[1]+'/carrier'):'';})()`)
+	if base != "" {
+		chromedp.Run(ctx, chromedp.Navigate(base))
+		chromedp.Run(ctx, chromedp.Sleep(5*time.Second))
+		log.Printf("PluginFlow: навигация на список: %s", base)
+	}
 	log.Printf("PluginFlow: вкладка «На подпись»: %s", tab)
 	chromedp.Run(ctx, chromedp.Sleep(3*time.Second))
 	if err := pfWaitJS(ctx, `document.querySelectorAll('[data-tid="TableRow"]').length > 0`, 60*time.Second); err != nil {
