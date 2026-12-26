@@ -40,7 +40,6 @@ var skipNumbers = map[string]bool{
 	"000035220": true,
 	"000035221": true,
 	"000035222": true,
-	"000035223": true,
 	"000035225": true,
 	"000035226": true,
 }
@@ -224,8 +223,10 @@ func signAll(ctx context.Context, certUser string, notes []DeliveryNote, tel *Te
 
 			// Жёсткий таймаут на всю попытку подписания — если
 			// DevTools-сессия зависнет (нативный диалог криптоплагина),
-			// цикл подписания не встанет навсегда.
-			signCtx, signCancel := context.WithTimeout(ctx, 3*time.Minute)
+			// цикл подписания не встанет навсегда. 2026-12-26: Контур держит
+			// модалку «Готовим документ» больше трёх минут, и прежний лимит в 3 минуты
+			// обрывал реальное подписание на середине.
+			signCtx, signCancel := context.WithTimeout(ctx, 12*time.Minute)
 			err := SignDeliveryNote(signCtx, n.Number, certUser)
 			signCancel()
 			if err != nil {

@@ -487,7 +487,7 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 	// (например «gtk_init_check failed» в контейнере без X-дисплея), поэтому
 	// просто закрытия модалки недостаточно — иначе монитор рапортует
 	// «накладная подписана» ложно (2026-12-25, fixes/scrp-fix-2026-12-25.md).
-	if err := waitSignResult(ctx, 180*time.Second); err != nil {
+	if err := waitSignResult(ctx, 10*time.Minute); err != nil {
 		// Скриншот здесь не берём: если страница Конттура занята криптооперацией,
 		// снимок сам вешается до дедлайна и съедает всё ожидание
 		// (2026-12-26: «screenshot …_signfail: context deadline exceeded»).
