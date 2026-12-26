@@ -22,38 +22,26 @@ func cleanStaleLock(dir string) {
 
 func buildChromeOpts(cfg Config) []chromedp.ExecAllocatorOption {
 
+	// Набор флагов сведён к эталону ручного подписания (cmd/pluginsetup/main.go,
+	// probeOnce/signFlow) один в один: 26.12.2026 pluginsetup подписал 000035226
+	// («Накладная успешно подписана», шаги crypto-signing/operations +
+	// recipient-primary-signatures в сети) тем же chromium-gost, из того же
+	// профиля и с тем же --load-extension, а сервис на тех же документах вис
+	// на «Готовим документ». Отличались мы ровно четырьмя флагами — здесь их нет.
+	// Всё остальное (disable-background-*, enable-automation, use-mock-keychain,
+	// password-store, disable-sync, disable-features=site-per-process,Translate,
+	// BlinkGenPropertyTrees) comes из DefaultExecAllocatorOptions и есть в обоих.
 	opts := []chromedp.ExecAllocatorOption{
 		chromedp.ExecPath(cfg.ChromePath),
 		chromedp.NoFirstRun,
 		chromedp.NoDefaultBrowserCheck,
-		chromedp.Flag("disable-gpu", true),
 		chromedp.Flag("no-sandbox", true),
+		chromedp.Flag("disable-gpu", true),
 		chromedp.Flag("disable-dev-shm-usage", true),
-		chromedp.Flag("disable-background-networking", true),
-		chromedp.Flag("disable-background-timer-throttling", true),
-		chromedp.Flag("disable-backgrounding-occluded-windows", true),
-		chromedp.Flag("disable-breakpad", true),
-		chromedp.Flag("disable-client-side-phishing-detection", true),
-		chromedp.Flag("disable-default-apps", true),
-		chromedp.Flag("disable-hang-monitor", true),
-		chromedp.Flag("disable-popup-blocking", true),
-		chromedp.Flag("disable-prompt-on-repost", true),
-		chromedp.Flag("disable-renderer-backgrounding", true),
 		chromedp.Flag("disable-sync", true),
-		chromedp.Flag("enable-automation", true),
 		chromedp.Flag("password-store", "basic"),
-		chromedp.Flag("use-mock-keychain", true),
-		chromedp.Flag("disable-features", "Translate"),
-		chromedp.Flag("window-size", "1920,1080"),
+		chromedp.Flag("window-size", "1400,1000"),
 		chromedp.Flag("user-data-dir", cfg.UserDataDir),
-		// Кэш отключён навсегда — свежий DOM на каждой перезагрузке,
-		// меньше гонок вида "элемент есть, но невидим".
-		// Не убирать: без этих двух флагов (депло 26.12 22:46) обе попытки —
-		// 000035224 и свежая 000035226 — намертво висят на «Готовим документ»,
-		// с ними 000035223 подписана за 22–32 с (22:31 и 22:38 того же дня).
-		// chromedp принимает только string или bool (int → "invalid exec pool flag").
-		chromedp.Flag("disk-cache-size", "0"),
-		chromedp.Flag("disable-application-cache", true),
 	}
 
 	// Контур.Плагин (native messaging + модальный выбор сертификата) в headless=new
