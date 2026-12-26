@@ -7,22 +7,35 @@ type DeliveryNote struct {
 	Date             string `json:"date"`
 	Consignor        string `json:"consignor"`
 	ConsignorAddress string `json:"consignorAddress"`
-	Consignee         string `json:"consignee"`
-	ConsigneeAddress  string `json:"consigneeAddress"`
-	ReceptionAddress  string `json:"receptionAddress,omitempty"` // адрес места приёма груза
-	DeliveryAddress   string `json:"deliveryAddress,omitempty"`  // адрес места доставки груза
-	Carrier           string `json:"carrier"`
+	Consignee        string `json:"consignee"`
+	ConsigneeAddress string `json:"consigneeAddress"`
+	ReceptionAddress string `json:"receptionAddress,omitempty"` // адрес места приёма груза
+	DeliveryAddress  string `json:"deliveryAddress,omitempty"`  // адрес места доставки груза
+	Carrier          string `json:"carrier"`
 	Driver           string `json:"driver"`
 	DriverPhone      string `json:"driverPhone"`
 	Truck            string `json:"truck"`
 	CreatedAt        string `json:"createdAt,omitempty"` // время создания накладной (локальное)
 	Test             string `json:"test,omitempty"`
+
+	// Поля из transportations, по которым решаем что и когда подписывать.
+	// Критерии сняты прогоном 2026-12-26 (fixes/scrp-fix-2026-12-26-sign-success.md §5).
+	Status      string   `json:"status,omitempty"`      // ReceptionWaitDriverApprove / DeliveryWaitDriverApprove
+	StatusText  string   `json:"statusText,omitempty"`  // «Ожидает подписи водителя» и т.п.
+	Actions     []string `json:"actions,omitempty"`     // available possibleActions[].name
+	ReceptionOK bool     `json:"receptionOk,omitempty"` // receptionMetadata.recipient: actionDate есть, подпись валидна, не отвергнута
+	DeliveryOK  bool     `json:"deliveryOk,omitempty"`  // deliveryMetadata.sender: то же для разгрузки
 }
 
 type Config struct {
 	UserDataDir string
 	ChromePath  string
 	CertUser    string
+
+	// ExtLoadPath — каталог распакованного Контур.Плагина для --load-extension.
+	// Пусто = браузер в headless и без расширения (подпись тогда недоступна:
+	// в headless=new расширение не поднимается). details: fixdocker.md
+	ExtLoadPath string
 
 	TelegramToken string
 	TelegramChat  string
@@ -35,6 +48,7 @@ func ConfigFromEnv() Config {
 		UserDataDir:   os.Getenv("USER_DATA_DIR"),
 		ChromePath:    os.Getenv("CHROME_PATH"),
 		CertUser:      os.Getenv("CERT_USER"),
+		ExtLoadPath:   os.Getenv("EXT_LOAD_PATH"),
 		TelegramToken: os.Getenv("TG_TOKEN"),
 		TelegramChat:  os.Getenv("TG_CHAT"),
 		SOCKS5:        os.Getenv("SOCKS5"),

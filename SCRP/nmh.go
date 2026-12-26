@@ -13,108 +13,96 @@ const (
 	// и при установке в профиль.
 	konturExtID    = "momffihklfhkoakghidmkdocdkbfmoac"
 	defaultHostBin = "/opt/kontur.plugin/kontur.plugin.host"
+
+	// Манифест берётся байт-в-байт из пакета kontur-plugin (тот же файл, что
+	// deb кладёт в /etc/opt/edge/native-messaging-hosts/kontur.plugin.json):
+	// имя, description, stdio и шесть id Контюра. Набор id НЕ берём из профиля —
+	// с «нашим» манифестом (те же поля без description, id расширений профиля)
+	// Chromium-Gost хост не регистрирует и плагин отвечает
+	// «Specified native messaging host not found». details: fixdocker.md
+	nmhDescription = "Kontur.Plugin"
+	nmhFileName    = "kontur.plugin.json"
 )
 
-// extensionIDs — id расширений, установленных в профиль:
-// Default/Extensions/<id>/<версия>/manifest.json.
-func extensionIDs(profile string) []string {
-	root := filepath.Join(profile, "Default", "Extensions")
-	ents, err := os.ReadDir(root)
-	if err != nil {
-		return nil
-	}
-	var ids []string
-	for _, e := range ents {
-		if !e.IsDir() || len(e.Name()) != 32 {
-			continue
-		}
-		vs, err := os.ReadDir(filepath.Join(root, e.Name()))
-		if err != nil || len(vs) == 0 {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(root, e.Name(), vs[0].Name(), "manifest.json")); err == nil {
-			ids = append(ids, e.Name())
-		}
-	}
-	return ids
-}
-
-// ensureNMHManifest пишет манифест нативного хоста Контур.Плагина в профиль
-// браузера. Chromium ищет манифест в каталоге NativeMessagingHosts с именем id
-// вызывающего расширения; манифесты деба в /etc/opt/chrome и /etc/chromium для
-// chromium-gost не работают — без этого плагин отвечает
-// «Specified native messaging host not found» (проверено зондом в контейнере,
-// 2026-12-26). details: setup.md
-func ensureNMHManifest(userDataDir string) {
-	if userDataDir == "" {
-		return
-	}
-	host := os.Getenv("KONTUR_HOST_BIN")
-	if host == "" {
-		host = defaultHostBin
-	}
-	if _, err := os.Stat(host); err != nil {
-		log.Printf("NMH: хост %s недоступен: %v (плагин не заработает)", host, err)
-	}
-
-	ids := extensionIDs(userDataDir)
-	hasKontur := false
-	for _, id := range ids {
-		if id == konturExtID {
-			hasKontur = true
-		}
-	}
-	if !hasKontur {
-		ids = append(ids, konturExtID)
-	}
-	origins := make([]string, 0, len(ids))
-	for _, id := range ids {
-		origins = append(origins, "chrome-extension://"+id+"/")
-	}
-
-	body, err := json.MarshalIndent(nmhManifest{
-		Name:           "kontur.plugin",
-		Path:           host,
-		Type:           "stdio",
-		AllowedOrigins: origins,
-	}, "", "  ")
-	if err != nil {
-		log.Printf("NMH: marshal: %v", err)
-		return
-	}
-
-	wrote := 0
-	// ВАЖНО (fixstart.md): Chromium-Gost читает манифест из системных каталогов
-	// (файл в корне каталога); подкаталоги по id расширения он не сканирует.
-	for _, dir := range []string{
-		"/etc/chromium/native-messaging-hosts",
-		"/etc/opt/chrome/native-messaging-hosts",
-		"/etc/chromium-gost/native-messaging-hosts",
-		filepath.Join(userDataDir, "NativeMessagingHosts"),
-		filepath.Join(userDataDir, "Default", "NativeMessagingHosts"),
-	} {
-		p := filepath.Join(dir, "kontur.plugin.json")
-		if old, err := os.ReadFile(p); err == nil && string(old) == string(body) {
-			continue
-		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			log.Printf("NMH: %s: %v", dir, err)
-			continue
-		}
-		if err := os.WriteFile(p, body, 0o644); err != nil {
-			log.Printf("NMH: %s: %v", p, err)
-			continue
-		}
-		wrote++
-	}
-	if wrote > 0 {
-		log.Printf("NMH: манифест kontur.plugin записан в профиль (%d каталог(ов)), хост %s", wrote, host)
-	}
+var nmhAllowedOrigins = []string{
+	"chrome-extension://hnhppcgejeffnbnioloohhmndpmclaga/",
+	"chrome-extension://nejicfcnfnecdilmajlppdcgbjilgeec/",
+	"chrome-extension://akpjpngckapnibajopggmfhnchfpnkkf/",
+	"chrome-extension://" + konturExtID + "/",
+	"chrome-extension://kbeplgmhdbgnbpfkcmndbhjfadkhinhn/",
+	"chrome-extension://nhbmmgegnhdhkcclaandbaipceebnckc/",
 }
 
 type nmhManifest struct {
 	Name           string   `json:"name"`
+	Description    string   `json:"description"`
 	Path           string   `json:"path"`
 	Type           string   `json:"type"`
 	AllowedOrigins []string `json:"allowed_origins"`
+}
+
+// NMHManifestPath — единственный каталог, который читает chromium-gost при
+// --user-data-dir: <профиль>/NativeMessagingHosts/. Системные
+// /etc/chromium/native-messaging-hosts, /etc/opt/chrome/... в живом браузере
+// не сканируются ни разу (проверено strace -f -e trace=openat по процессу
+// chrome при connectNative). details: fixdocker.md, fixstart.md
+func NMHManifestPath(userDataDir string) string {
+	return filepath.Join(userDataDir, "NativeMessagingHosts", nmhFileName)
+}
+
+// WriteNMHManifest пишет манифест нативного хоста Контур.Плагина в профиль
+// браузера (единственный читаемый chromium-gost каталог). Пустая userDataDir —
+// молчаливый отказ: без профиля хост не регистрируется.
+func WriteNMHManifest(userDataDir, hostBin string) (string, error) {
+	if userDataDir == "" {
+		return "", nil
+	}
+	if hostBin == "" {
+		hostBin = defaultHostBin
+	}
+	body, err := json.MarshalIndent(nmhManifest{
+		Name:           "kontur.plugin",
+		Description:    nmhDescription,
+		Path:           hostBin,
+		Type:           "stdio",
+		AllowedOrigins: nmhAllowedOrigins,
+	}, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	p := NMHManifestPath(userDataDir)
+	if old, err := os.ReadFile(p); err == nil && string(old) == string(body) {
+		return p, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(p, append(body, '\n'), 0o644); err != nil {
+		return "", err
+	}
+	return p, nil
+}
+
+// ensureNMHManifest вызывается перед стартом браузера: без манифеста плагин
+// отвечает «Specified native messaging host not found», виджет крипто рапортует
+// «Установите Контур.Плагин» и модалка выбора сертификата не появляется.
+func ensureNMHManifest(userDataDir string) {
+	if userDataDir == "" {
+		return
+	}
+	hostBin := os.Getenv("KONTUR_HOST_BIN")
+	if hostBin == "" {
+		hostBin = defaultHostBin
+	}
+	if _, err := os.Stat(hostBin); err != nil {
+		log.Printf("NMH: хост %s недоступен: %v (плагин не заработает)", hostBin, err)
+	}
+	p, err := WriteNMHManifest(userDataDir, hostBin)
+	if err != nil {
+		log.Printf("NMH: %s: %v (плагин может не найти хост)", p, err)
+		return
+	}
+	if p != "" {
+		log.Printf("NMH: манифест kontur.plugin: %s (хост %s)", p, hostBin)
+	}
 }

@@ -25,6 +25,15 @@ var skipNumbers = map[string]bool{
 
 	//"000010269": true,
 	"000000420": true, //<--- dont remove//
+
+	// тестовые ТРН от 26.12.2026 (ООО "Автотест ГО" → ООО "Автотест ГП")
+	"000035220": true,
+	"000035221": true,
+	"000035222": true,
+	"000035223": true,
+	"000035224": true,
+	"000035225": true,
+	"000035226": true,
 }
 
 func Monitor(browser *Browser, cfg Config, tel *TelegramClient, cmdCh <-chan MonitorCmd) {

@@ -479,11 +479,15 @@ func fetchNotesAPICtx(ctx context.Context, cs *captureState, timeoutSec int) ([]
 
 	notes := make([]DeliveryNote, 0, len(resp.Items))
 	for _, it := range resp.Items {
-		if it.WaybillNumber == "" {
+		// API Контюра отдаёт waybillNumber с «хвостовыми» пробелами
+		// («000035227   »); без обрезки строка не совпадает ни с skipNumbers,
+		// ни с текстом в таблице, и openRowMenu возвращает «not found».
+		number := strings.TrimSpace(it.WaybillNumber)
+		if number == "" {
 			continue
 		}
 		n := DeliveryNote{
-			Number:           it.WaybillNumber,
+			Number:           number,
 			Date:             it.WaybillDate,
 			Consignor:        it.ConsignorName,
 			ConsignorAddress: it.ConsignorAddress,
@@ -496,6 +500,21 @@ func fetchNotesAPICtx(ctx context.Context, cs *captureState, timeoutSec int) ([]
 			DriverPhone:      it.CurrentDriver.Phone,
 			Truck:            it.TruckInfo,
 			CreatedAt:        formatCreatedAt(it.CreatedAt),
+			Status:           it.Status,
+			StatusText:       it.StatusText,
+		}
+		for _, pa := range it.PossibleActions {
+			if pa.IsAvailable {
+				n.Actions = append(n.Actions, pa.Name)
+			}
+		}
+		if it.ReceptionMetadata != nil {
+			p := it.ReceptionMetadata.Recipient
+			n.ReceptionOK = p.ActionDate != "" && !p.IsInvalidSignature && !p.IsRejected
+		}
+		if it.DeliveryMetadata != nil {
+			p := it.DeliveryMetadata.Sender
+			n.DeliveryOK = p.ActionDate != "" && !p.IsInvalidSignature && !p.IsRejected
 		}
 		notes = append(notes, n)
 	}
@@ -619,6 +638,62 @@ func TestAPI(browser *Browser, cfg Config) {
 // DOM-чтение даёт 0 строк, из-за чего цикл верификации висит.
 // giveUp — накладные, которые не подписаны после 3 попыток: они скипаются
 // до конца сессии (пока не уйдут из списка), чтобы не крутить цикл вечно.
+// signActionOf — доступное сейчас действие подписания: carrier-sign-reception
+// (погрузка) или carrier-sign-delivery (разгрузка). Пусто — подписывать нечего.
+func signActionOf(n DeliveryNote) string {
+	for _, a := range n.Actions {
+		if a == "carrier-sign-reception" || a == "carrier-sign-delivery" {
+			return a
+		}
+	}
+	return ""
+}
+
+func stageOK(n DeliveryNote, action string) bool {
+	switch action {
+	case "carrier-sign-reception":
+		return n.ReceptionOK
+	case "carrier-sign-delivery":
+		return n.DeliveryOK
+	}
+	return false
+}
+
+func hasAction(n DeliveryNote, action string) bool {
+	for _, a := range n.Actions {
+		if a == action {
+			return true
+		}
+	}
+	return false
+}
+
+// confirmSigned — серверное подтверждение подписи через transportations.
+// Пропажа строки из «На подпись» успехом не считается: ТРН остаётся там со
+// статусом *WaitDriverApprove, пока ждёт подписи водителя.
+func confirmSigned(ctx context.Context, cs *captureState, number, action string) (bool, string) {
+	for check := 0; check < 4; check++ {
+		if check > 0 {
+			chromedp.Run(ctx, chromedp.Sleep(10*time.Second))
+		}
+		refreshed, err := FetchNotesAPI(ctx, cs, 20)
+		if err != nil {
+			return false, fmt.Sprintf("перечитать список не удалось: %v", err)
+		}
+		for _, r := range refreshed {
+			if r.Number != number {
+				continue
+			}
+			if stageOK(r, action) {
+				return true, fmt.Sprintf("этап %s вставлен, статус %s", action, r.Status)
+			}
+			return false, fmt.Sprintf("этап %s не вставлен; actions=%v, статус %s (%s)", action, r.Actions, r.Status, r.StatusText)
+		}
+		return true, "накладная ушла из выборки «На подпись»"
+	}
+	return false, "4 проверки подряд не подтвердили подпись"
+}
+
 func signAllAPI(ctx context.Context, cs *captureState, certUser string, notes []DeliveryNote, tel *TelegramClient, giveUp map[string]bool) error {
 	var firstErr error
 	for _, n := range notes {
@@ -631,15 +706,27 @@ func signAllAPI(ctx context.Context, cs *captureState, certUser string, notes []
 			continue
 		}
 
+		action := signActionOf(n)
+		if action == "" {
+			sk := NewNoteLogger(n)
+			setActiveLogger(sk)
+			sk.Logf(">>> signAllAPI: %s нечего подписывать (статус %s / %s, actions=%v) — чужой этап не подписываем",
+				n.Number, n.Status, n.StatusText, n.Actions)
+			sk.SetStatus("skipped", "нет доступного действия подписания")
+			sk.Close()
+			setActiveLogger(nil)
+			continue
+		}
+
 		nl := NewNoteLogger(n)
 		setActiveLogger(nl)
-		nl.Logf(">>> signAllAPI: начинаю подписание %s", n.Number)
+		nl.Logf(">>> signAllAPI: начинаю подписание %s (действие %s, статус %s)", n.Number, action, n.Status)
 
 		signed := false
 		for attempt := 1; attempt <= 3; attempt++ {
-			nl.Logf(">>> signAllAPI: подписываю %s (попытка %d)...", n.Number, attempt)
+			nl.Logf(">>> signAllAPI: подписываю %s (%s, попытка %d)...", n.Number, action, attempt)
 			if tel != nil {
-				tel.Sendf(">>> signAllAPI: подписываю %s (попытка %d)...", n.Number, attempt)
+				tel.Sendf(">>> signAllAPI: подписываю %s (%s, попытка %d)...", n.Number, action, attempt)
 			}
 
 			signCtx, signCancel := context.WithTimeout(ctx, 3*time.Minute)
@@ -662,41 +749,26 @@ func signAllAPI(ctx context.Context, cs *captureState, certUser string, notes []
 				waitForTableRows(ctx)
 				continue
 			}
-			nl.Logf(">>> Накладная %s подписана, проверяю через API...", n.Number)
-			if tel != nil {
-				tel.Sendf(">>> Накладная %s подписана", n.Number)
-			}
+			nl.Logf(">>> Накладная %s: UI пройден до конца, жду подтверждения от Контура...", n.Number)
 			closePopups(ctx)
 
-			// Серверный список обновляется с лагом — опрашиваем через API
-			// до 4 раз (по ~10с), прежде чем решить что накладная ещё в списке.
-			signed = true
-			for check := 0; check < 4; check++ {
-				refreshed, err := FetchNotesAPI(ctx, cs, 20)
-				if err != nil {
-					nl.Logf(">>> Ошибка обновления списка (API): %v", err)
-					signed = false
-					break
+			// «Подписана» — только после серверного подтверждения по transportations.
+			ok, why := confirmSigned(ctx, cs, n.Number, action)
+			signed = ok
+			if ok {
+				nl.Logf(">>> Накладная %s подписана (%s)", n.Number, why)
+				if tel != nil {
+					tel.Sendf(">>> Накладная %s подписана (%s)", n.Number, why)
 				}
-				still := false
-				for _, r := range refreshed {
-					if r.Number == n.Number {
-						still = true
-						break
-					}
+			} else {
+				nl.Logf(">>> Накладная %s: подпись НЕ подтверждена: %s", n.Number, why)
+				if tel != nil {
+					tel.Sendf(">>> Накладная %s: подпись НЕ подтверждена (%s)", n.Number, why)
 				}
-				if !still {
-					signed = true
-					break
-				}
-				nl.Logf(">>> Накладная %s ещё в списке (проверка %d/4), жду...", n.Number, check+1)
-				chromedp.Run(ctx, chromedp.Sleep(10*time.Second))
-				signed = false
 			}
-			if signed {
-				break
-			}
-			nl.Logf(">>> Накладная %s не пропала после 4 проверок, повторяю подписание...", n.Number)
+			// Повторно не подписываем: UI прошёл, подтверждения нет — этап чужой
+			// или Контур ещё обрабатывает; переподписание давало задвоение.
+			break
 		}
 		if !signed {
 			giveUp[n.Number] = true

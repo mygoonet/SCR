@@ -10,18 +10,16 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
+
+	"SCR/SCRP"
 
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
@@ -44,19 +42,11 @@ var (
 	extLoad     = "/root/SCR/ext/kontur-plugin"
 )
 
-type nmManifest struct {
-	Name           string   `json:"name"`
-	Path           string   `json:"path"`
-	Type           string   `json:"type"`
-	AllowedOrigins []string `json:"allowed_origins"`
-}
-
 func main() {
 	browser := flag.String("browser", "/opt/chromium-gost/chromium-gost", "путь к chromium-gost")
 	probe := flag.Bool("probe", true, "спросить у страницы список криптопровайдеров")
 	vlog := flag.Bool("vlog", false, "писать chrome_debug.log (браузер без DevTools-сокета, только для разбора)")
 	loadext := flag.Bool("loadext", true, "грузить расширение через --load-extension")
-	all := flag.Bool("all", false, "один прогон со всеми каталогами сразу (быстрая проверка)")
 	keep := flag.Bool("keep", false, "не трогать манифесты, только зонд")
 	flag.StringVar(&hostBin, "hostbin", hostBin, "путь к kontur.plugin.host")
 	flag.StringVar(&userDataDir, "userdata", userDataDir, "профиль браузера")
@@ -76,17 +66,13 @@ func main() {
 		}
 	}
 
-	if err := run(*browser, *probe, *vlog, *loadext, *all, *keep, *sign, *watch); err != nil {
+	if err := run(*browser, *probe, *vlog, *loadext, *keep, *sign, *watch); err != nil {
 		fmt.Println("FAIL:", err)
 		os.Exit(1)
 	}
 }
 
-func run(browser string, probe, vlog, loadext, all, keep bool, number string, watchSec int) error {
-	home := os.Getenv("HOME")
-	if home == "" {
-		home = "/root"
-	}
+func run(browser string, probe, vlog, loadext, keep bool, number string, watchSec int) error {
 	if _, err := os.Stat(hostBin); err != nil {
 		return fmt.Errorf("нет %s: %w (нужен пакет kontur-plugin)", hostBin, err)
 	}
@@ -100,42 +86,20 @@ func run(browser string, probe, vlog, loadext, all, keep bool, number string, wa
 		ids = []string{konturID}
 	}
 	fmt.Printf("расширения в профиле: %v\n", ids)
-	origins := make([]string, 0, len(ids))
-	for _, id := range ids {
-		origins = append(origins, "chrome-extension://"+id+"/")
-	}
-	body, err := json.MarshalIndent(nmManifest{
-		Name:           hostName,
-		Path:           hostBin,
-		Type:           "stdio",
-		AllowedOrigins: origins,
-	}, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal манифеста: %w", err)
-	}
 
-	// ВАЖНО (fixstart.md): Chromium-Gost читает манифест из системных каталогов
-	// (файл в корне каталога), а не из подкаталогов по id расширения. Подкаталоги
-	// <профиль>/NativeMessagingHosts/<id>/ Chrome не сканирует, а clearManifests
-	// стирал системный манифест деба — после этого плагин терялся. Системные
-	// манифесты больше не удаляем, только дописываем свой.
-	dirs := []string{
-		"/etc/chromium/native-messaging-hosts",
-		"/etc/opt/chrome/native-messaging-hosts",
-		"/etc/chromium-gost/native-messaging-hosts",
-		"/opt/chromium-gost/native-messaging-hosts",
-		filepath.Join(userDataDir, "NativeMessagingHosts"),
-		filepath.Join(userDataDir, "Default", "NativeMessagingHosts"),
-		filepath.Join(home, ".config/chromium-gost/NativeMessagingHosts"),
-	}
-	if !keep {
-		for _, dir := range dirs {
-			if err := writeManifest(dir, body); err != nil {
-				fmt.Printf("%s: %v\n", dir, err)
-				continue
-			}
-			fmt.Println("manifest:", filepath.Join(dir, hostName+".json"))
+	// ВАЖНО (fixdocker.md): единственный каталог, который читает chromium-gost при
+	// --user-data-dir, это <профиль>/NativeMessagingHosts/, и содержимое обязано
+	// быть копией манифеста из deb. Системные каталоги не сканируются, а наш
+	// «самодельный» манифест Chrome отклоняет — плагин теряет хост. Поэтому пишет
+	// SCRP.WriteNMHManifest (тот же код, что использует сервис), а не свой набор каталогов.
+	if keep {
+		fmt.Println("manifest: -keep, не трогаем:", SCRP.NMHManifestPath(userDataDir))
+	} else {
+		p, err := SCRP.WriteNMHManifest(userDataDir, hostBin)
+		if err != nil {
+			return fmt.Errorf("манифест %s: %w", p, err)
 		}
+		fmt.Println("manifest:", p)
 	}
 
 	if number != "" {
@@ -157,30 +121,6 @@ func run(browser string, probe, vlog, loadext, all, keep bool, number string, wa
 	}
 	fmt.Println("НАЙДЕНО: плагин видит криптопровайдеры")
 	return nil
-}
-
-func writeManifest(dir string, body []byte) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, hostName+".json"), body, 0o644)
-}
-
-func clearManifests(dirs []string) {
-	for _, dir := range dirs {
-		f := filepath.Join(dir, hostName+".json")
-		err := os.Remove(f)
-		if err == nil || os.IsNotExist(err) {
-			continue
-		}
-		// Манифесты в /etc belong root'у: без sudo локальный прогон не может их
-		// удалить, и это не ошибка — браузер берёт хост из профиля.
-		if errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EPERM) {
-			fmt.Printf("пропуск %s (нужен root)\n", f)
-			continue
-		}
-		fmt.Printf("remove %s: %v\n", f, err)
-	}
 }
 
 // probeOnce поднимает браузер, шлёт странице запрос плагину и возвращает ответ content-скрипта.
