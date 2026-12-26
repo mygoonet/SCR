@@ -356,29 +356,13 @@ func pfSignFlow(ctx context.Context, number string, watchSec int) error {
 		chromedp.Run(ctx, chromedp.Navigate(base))
 		log.Printf("PluginFlow: навигация на список: %s", base)
 	}
-	// точный клик по листовому элементу с заданным текстом
-	clickLeaf := func(txt string) string {
-		return pfEvalStr(ctx, `(function(){
-			var want=`+pfJsQuote(txt)+`;
-			var all=document.querySelectorAll('*');
-			for(var i=0;i<all.length;i++){
-				var e=all[i];
-				if(e.children.length>0) continue;
-				if((e.textContent||'').replace(/\s+/g,' ').trim()!==want) continue;
-				var t=e;
-				for(var d=0;d<4&&t;d++){ if(t.tagName==='A'||t.tagName==='BUTTON'||t.getAttribute&&t.getAttribute('role')==='tab') break; t=t.parentElement; }
-				(t||e).click(); e.click();
-				return 'ok:'+((t||e).tagName);
-			}
-			return 'no';})()`)
-	}
 	if err := pfWaitJS(ctx, `document.querySelectorAll('[data-tid="TableRow"]').length > 0`, 60*time.Second); err != nil {
 		fmt.Println("body:", pfEvalStr(ctx, `(document.body? (document.body.innerText||'').replace(/\s+/g,' ').trim().slice(0,900) : 'NO BODY')`))
 		return fmt.Errorf("таблица: %w", err)
 	}
-	log.Printf("PluginFlow: «На подпись»: %s", clickLeaf("На подпись"))
-	chromedp.Run(ctx, chromedp.Sleep(2*time.Second))
-	log.Printf("PluginFlow: «Накладные»: %s", clickLeaf("Накладные"))
+	// Замерено: чистая загрузка <org>/carrier уже даёт «Накладные» со списком
+	// «На подпись» (9 строк, нужная первой). Клики по «На подпись»/«Накладные»
+	// в сервисе наоборот обнуляли таблицу — в эталоне их нет, здесь их нет.
 	chromedp.Run(ctx, chromedp.Sleep(3*time.Second))
 	if err := pfWaitJS(ctx, fmt.Sprintf(`(function(){var n=document.querySelectorAll('[data-tid="WaybillNumber"]');for(var i=0;i<n.length;i++){if((n[i].textContent||'').replace(/\s+/g,' ').trim().indexOf(%s)!==-1)return true;}return false;})()`, pfJsQuote(number)), 20*time.Second); err != nil {
 		// запрошенной накладной уже нет (её подписали) — берём первую из списка
