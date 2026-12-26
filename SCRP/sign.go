@@ -531,6 +531,7 @@ func waitSignResult(ctx context.Context, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	lastErr := ""
 	blocked := 0
+	lastModalLog := time.Time{}
 	for time.Now().Before(deadline) {
 		// У опроса отдельный короткий дедлайн: во время криптооперации Контур
 		// занимает JS-поток страницы, и Evaluate не возвращает управления. Без этого
@@ -558,10 +559,40 @@ func waitSignResult(ctx context.Context, timeout time.Duration) error {
 			lastErr = strings.TrimSpace(strings.TrimPrefix(res, "ERROR:"))
 			return fmt.Errorf("подпись не создана: %s", lastErr)
 		}
+		// Пока модалка открыта, пишем её текст: без этого мы видим только «OPEN»
+		// и не понимаем, ждёт ли Контур пароль/носитель или завис на криптооперации.
+		if res == "OPEN" && time.Since(lastModalLog) >= 20*time.Second {
+			lastModalLog = time.Now()
+			qctx2, cancel2 := context.WithTimeout(ctx, 10*time.Second)
+			var modal string
+			chromedp.Run(qctx2, chromedp.Evaluate(visibleModalJS, &modal))
+			cancel2()
+			log.Printf("Sign: модалка открыта: %s", strings.TrimSpace(modal))
+		}
 		chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond))
 	}
 	return fmt.Errorf("подпись не подтверждена Контуром за %s (последняя ошибка: %s)", timeout, lastErr)
 }
+
+// visibleModalJS — текст видимых модалок (что Контур реально показывает во время
+// подписания: «Подождите...», запрос пароля, носителя или скрытую ошибку).
+const visibleModalJS = `(function(){
+	var vis=function(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0;};
+	var ms=document.querySelectorAll('[role="dialog"],[data-tid="modal-container"],[data-tid="modal-content"]');
+	var out=[];
+	for(var i=0;i<ms.length;i++){
+		if(!vis(ms[i])) continue;
+		var t=(ms[i].innerText||'').replace(/\s+/g,' ').trim();
+		if(t) out.push(t.slice(0,300));
+		if(out.length>=3) break;
+	}
+	if(!out.length){
+		var b=(document.body&&document.body.innerText||'').replace(/\s+/g,' ').trim();
+		var k=b.toLowerCase().indexOf('подпис');
+		return k===-1?'(нет модалки; body: '+b.slice(0,150)+')':'(нет модалки; около «подпис»: '+b.slice(Math.max(0,k-60),k+150)+')';
+	}
+	return out.join(' || ');
+})()`
 
 // debugPopupText возвращает текст popup-меню (или маркер его отсутствия)
 // для диагностики при неудачном ожидании пункта меню.
