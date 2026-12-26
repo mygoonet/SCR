@@ -343,34 +343,48 @@ func pfSignFlow(ctx context.Context, number string, watchSec int) error {
 	// вкладке «На подпись». Внутри монитора SPA сохраняет предыдущую вкладку
 	// (монитор ходит по «В пути»/«Архив»), и нужной накладной в таблице нет —
 	// жмём вкладку явно.
-	tab := pfEvalStr(ctx, `(function(){
-		var els=document.querySelectorAll('[role="tab"],[data-tid="Tabs__rootElement"],[data-tid="TabLink"],[data-tid="SegmentedControl"],a,button,span,li');
-		var seen=[];
-		for(var i=0;i<els.length;i++){
-			var t=(els[i].textContent||'').replace(/\s+/g,' ').trim();
-			if(!t||t.length>40) continue;
-			if(t.indexOf('На подпись')===0||t.indexOf('на подпись')===0){ els[i].click(); return 'ok:'+t; }
-			if(t.indexOf('одпис')!==-1&&seen.length<12) seen.push(t);
-		}
-		return 'no_tab; похоже: '+seen.join(' / ');})()`)
-	// Монитор перед работой с таблицей явно открывает <org>/carrier; после клика
-	// «Перевозчик» SPA попадает на дашборд, где список может быть в другом
-	// разделе — повторяем навигацию монитора (org берём из текущего URL).
+	// Проверено живьём (прозондировано в чистой вкладке того же профиля):
+	// <org>/carrier сам открывает /carrier/sign/waybill, где список «На подпись»
+	// с нужными накладными; сам переключатель «На подпись» — это <p> без детей,
+	// а не a/button, поэтому искали по листовым элементам с точным текстом.
+	// Navigate на URL, где вкладка уже стоит, SPA не перезагружает — остаётся
+	// фильтр от предыдущего прогона монитора, и нужный номер в DOM не рендерится.
 	base := pfEvalStr(ctx, `(function(){var m=location.pathname.match(/^\/([0-9a-f-]{36})\//);return m?('https://'+location.host+'/'+m[1]+'/carrier'):'';})()`)
 	if base != "" {
+		chromedp.Run(ctx, chromedp.Navigate("about:blank"))
+		chromedp.Run(ctx, chromedp.Sleep(time.Second))
 		chromedp.Run(ctx, chromedp.Navigate(base))
-		chromedp.Run(ctx, chromedp.Sleep(5*time.Second))
 		log.Printf("PluginFlow: навигация на список: %s", base)
 	}
-	log.Printf("PluginFlow: вкладка «На подпись»: %s", tab)
-	chromedp.Run(ctx, chromedp.Sleep(3*time.Second))
+	// точный клик по листовому элементу с заданным текстом
+	clickLeaf := func(txt string) string {
+		return pfEvalStr(ctx, `(function(){
+			var want=`+pfJsQuote(txt)+`;
+			var all=document.querySelectorAll('*');
+			for(var i=0;i<all.length;i++){
+				var e=all[i];
+				if(e.children.length>0) continue;
+				if((e.textContent||'').replace(/\s+/g,' ').trim()!==want) continue;
+				var t=e;
+				for(var d=0;d<4&&t;d++){ if(t.tagName==='A'||t.tagName==='BUTTON'||t.getAttribute&&t.getAttribute('role')==='tab') break; t=t.parentElement; }
+				(t||e).click(); e.click();
+				return 'ok:'+((t||e).tagName);
+			}
+			return 'no';})()`)
+	}
 	if err := pfWaitJS(ctx, `document.querySelectorAll('[data-tid="TableRow"]').length > 0`, 60*time.Second); err != nil {
 		fmt.Println("body:", pfEvalStr(ctx, `(document.body? (document.body.innerText||'').replace(/\s+/g,' ').trim().slice(0,900) : 'NO BODY')`))
 		return fmt.Errorf("таблица: %w", err)
 	}
-	if err := pfWaitJS(ctx, fmt.Sprintf(`(function(){var n=document.querySelectorAll('[data-tid="WaybillNumber"]');for(var i=0;i<n.length;i++){if(n[i].textContent.trim()===%s)return true;}return false;})()`, pfJsQuote(number)), 20*time.Second); err != nil {
+	log.Printf("PluginFlow: «На подпись»: %s", clickLeaf("На подпись"))
+	chromedp.Run(ctx, chromedp.Sleep(2*time.Second))
+	log.Printf("PluginFlow: «Накладные»: %s", clickLeaf("Накладные"))
+	chromedp.Run(ctx, chromedp.Sleep(3*time.Second))
+	if err := pfWaitJS(ctx, fmt.Sprintf(`(function(){var n=document.querySelectorAll('[data-tid="WaybillNumber"]');for(var i=0;i<n.length;i++){if((n[i].textContent||'').replace(/\s+/g,' ').trim().indexOf(%s)!==-1)return true;}return false;})()`, pfJsQuote(number)), 20*time.Second); err != nil {
 		// запрошенной накладной уже нет (её подписали) — берём первую из списка
-		first := pfEvalStr(ctx, `(function(){var n=document.querySelector('[data-tid="WaybillNumber"]');return n?n.textContent.trim():'';})()`)
+		fmt.Println("номера в таблице:", pfOneLine(pfEvalStr(ctx, `(function(){var a=[];var n=document.querySelectorAll('[data-tid="WaybillNumber"]');for(var i=0;i<n.length;i++)a.push(n[i].textContent.replace(/\s+/g,' ').trim());return a.join(' | ');})()`), 800))
+		fmt.Println("href:", pfEvalStr(ctx, `location.href`))
+		first := pfEvalStr(ctx, `(function(){var n=document.querySelector('[data-tid="WaybillNumber"]');return n?n.textContent.replace(/\s+/g,' ').trim():'';})()`)
 		if first == "" || first == number {
 			return fmt.Errorf("накладной %s нет в таблице: %w", number, err)
 		}
