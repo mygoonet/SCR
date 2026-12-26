@@ -8,6 +8,10 @@ services:
       # Рабочий пример (docker-pluginsetup.sh) монтирует репозиторий в /src и грузит
       # расширение Контур.Плагина оттуда: -extload /src/ext/kontur-plugin
       - .:/src
+      # В профиле расширение зарегистрировано с путём хоста /root/SCR/ext/kontur-plugin
+      # (proгон pluginsetup на голом хосте, location 8). Без этого пути внутри контейнера
+      # Chrome не может загрузить расширение — монтируем репозиторий и туда тоже.
+      - .:/root/SCR
       - /opt/chromium-gost:/opt/chromium-gost
       - /opt/cprocsp:/opt/cprocsp
       - /var/opt/cprocsp:/var/opt/cprocsp
