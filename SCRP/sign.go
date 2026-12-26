@@ -488,7 +488,10 @@ func SignDeliveryNote(ctx context.Context, number, certUser string) error {
 	// просто закрытия модалки недостаточно — иначе монитор рапортует
 	// «накладная подписана» ложно (2026-12-25, fixes/scrp-fix-2026-12-25.md).
 	if err := waitSignResult(ctx, 180*time.Second); err != nil {
-		takeScreenshot(ctx, number+"_signfail")
+		// Скриншот здесь не берём: если страница Конттура занята криптооперацией,
+		// снимок сам вешается до дедлайна и съедает всё ожидание
+		// (2026-12-26: «screenshot …_signfail: context deadline exceeded»).
+		log.Printf("Sign %s: результат не получен: %v", number, err)
 		return err
 	}
 
@@ -527,10 +530,25 @@ const signResultJS = `(function(){
 func waitSignResult(ctx context.Context, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	lastErr := ""
+	blocked := 0
 	for time.Now().Before(deadline) {
+		// У опроса отдельный короткий дедлайн: во время криптооперации Контур
+		// занимает JS-поток страницы, и Evaluate не возвращает управления. Без этого
+		// одна зависшая проверка съедала весь таймаут и мы получали
+		// «sign result check: context deadline exceeded» вместо настоящего вердикта.
+		qctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		var res string
-		if err := chromedp.Run(ctx, chromedp.Evaluate(signResultJS, &res)); err != nil {
-			return fmt.Errorf("sign result check: %w", err)
+		err := chromedp.Run(qctx, chromedp.Evaluate(signResultJS, &res))
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("sign result check: %w", err)
+			}
+			blocked++
+			if blocked == 1 || blocked%10 == 0 {
+				log.Printf("Sign: страница не отвечает на опрос (%v), продолжаем ждать", err)
+			}
+			continue
 		}
 		if strings.HasPrefix(res, "SUCCESS:") {
 			log.Printf("Sign: Контур подтвердил подпись: %s", strings.TrimSpace(strings.TrimPrefix(res, "SUCCESS:")))
