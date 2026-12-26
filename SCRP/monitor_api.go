@@ -729,7 +729,10 @@ func signAllAPI(ctx context.Context, cs *captureState, certUser string, notes []
 				tel.Sendf(">>> signAllAPI: подписываю %s (%s, попытка %d)...", n.Number, action, attempt)
 			}
 
-			signCtx, signCancel := context.WithTimeout(ctx, 3*time.Minute)
+			// 2026-12-26: Контур держит модалку «Готовим документ» дольше 3 минут,
+			// прежний лимит обрывал подписание посередине (ошибка «sign result check:
+			// context deadline exceeded» ровно на 240-й секунде).
+			signCtx, signCancel := context.WithTimeout(ctx, 12*time.Minute)
 			err := SignDeliveryNote(signCtx, n.Number, certUser)
 			signCancel()
 			if err != nil {
