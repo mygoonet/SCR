@@ -39,6 +39,11 @@ func CheckSite(browser *Browser, cfg Config, forceFresh bool) *CheckReport {
 	session := browser.NewSession()
 	defer session.Close()
 	ctx := session.Ctx()
+	// Вкладка обязана быть видимой: без этого крипто-виджет PlatformCrypto.Widget
+	// не грузится и полный прогон (--sign) виснет на «Готовим документ»
+	// (27.12.2026, см. keepTabActive в monitor_api.go).
+	stopFront := keepTabActive(ctx)
+	defer stopFront()
 
 	if forceFresh {
 		log.Println("CheckSite: принудительный сброс сессии перед проверкой")
@@ -235,6 +240,10 @@ func FullSignDeliveryNote(browser *Browser, cfg Config, number string) error {
 	session := browser.NewSession()
 	defer session.Close()
 	ctx := session.Ctx()
+	// Та же видимость вкладки, что и в CheckSite: прогон подписания без неё
+	// упирается в «Готовим документ».
+	stopFront := keepTabActive(ctx)
+	defer stopFront()
 
 	if err := initSession(ctx, cfg); err != nil {
 		return fmt.Errorf("init session: %w", err)
