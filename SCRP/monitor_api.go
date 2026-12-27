@@ -1178,7 +1178,16 @@ func MonitorAPI(browser *Browser, cfg Config, tel *TelegramClient, cmdCh <-chan 
 		// Если AutoSign изменился через cmdCh во время
 		// предыдущего обхода, новое значение будет применено
 		// именно здесь, на следующем обходе.
-		if autoSign && len(todo) > 0 {
+		// Тестовый режим PLUGIN_SIGN: обычный монитор подпись НЕ запускает. Замер
+		// 27.12.2026: пока эталонный путь ждал результат, signAllAPI в другой
+		// вкладке того же браузера лез подписывать тот же документ, и эталонный
+		// путь намертво оставался на «Готовим документ» (0 запросов к
+		// crypto-signing); тот же код, запущенный отдельным процессом эксклюзивно,
+		// подписывает обе накладные. Снимается пустым PLUGIN_SIGN.
+		if cfg.PluginSign != "" && len(todo) > 0 {
+			log.Printf("MonitorAPI: обычную подпись приостановлена (PLUGIN_SIGN=%s — подписывает только эталонный путь)", cfg.PluginSign)
+		}
+		if autoSign && len(todo) > 0 && cfg.PluginSign == "" {
 			if err := signAllAPI(
 				ctx,
 				cs,
