@@ -25,6 +25,11 @@ services:
       - /root/chromium-profile:/home/app/.config/chromium-gost-scrp
     environment:
       - LD_LIBRARY_PATH=/opt/cprocsp/lib/amd64
+      # .env на хосте обслуживает ещё и systemd-юнит scr-svc (голый хост), где
+      # USER_DATA_DIR=/root/chromium-profile. В контейнере тот путь не смонтирован
+      # — Chrome поднял бы новый пустой профиль (без логина и без расширения),
+      # поэтому возвращаем образный путь: он примонтирован к /root/chromium-profile.
+      - USER_DATA_DIR=/home/app/.config/chromium-gost-scrp
       # Путь к расширению задаём явно: в образе /opt/kontur-plugin отсутствует, а на него
       # указывает дефолт кода, поэтому расширение раньше не загружалось.
       - EXT_LOAD_PATH=/src/ext/kontur-plugin
