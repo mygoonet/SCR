@@ -4,7 +4,6 @@ import (
 	"SCR/SCRP"
 	"fmt"
 	"log"
-	"os"
 	"time"
 )
 
@@ -22,21 +21,6 @@ func main() {
 	}
 	if cfg.UserDataDir == "" {
 		cfg.UserDataDir = "/home/app/.config/chromium-gost-scrp"
-	}
-
-	// SIGN_ONLY=1 — монитор не запускается вообще: подписывается первая накладная
-	// из списка эталонным кодом pluginsetup (SCRP/pluginflow.go). Монитор в этом
-	// режиме выключен намеренно — он поднимал вторую вкладку на тот же документ.
-	if os.Getenv("SIGN_ONLY") != "" {
-		log.Println("SIGN_ONLY: монитор выключен, работет только эталонная подпись")
-		solo := SCRP.NewTelegramClient(cfg.TelegramToken, cfg.TelegramChat, cfg.SOCKS5)
-		if err := SCRP.SignOnce(cfg, solo); err != nil {
-			log.Printf("SIGN_ONLY: %v", err)
-			solo.Sendf("SIGN_ONLY: подпись не получилась: %v", err)
-			return
-		}
-		log.Println("SIGN_ONLY: готово, процесс завершается")
-		return
 	}
 
 	telegram := SCRP.NewTelegramClient(cfg.TelegramToken, cfg.TelegramChat, cfg.SOCKS5)
