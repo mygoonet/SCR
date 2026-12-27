@@ -182,6 +182,24 @@ func (b *Browser) NewSession() *Session {
 	return &Session{ctx: ctx, cancel: cancel}
 }
 
+// NewSignTab поднимает отдельную вкладку того же браузера (тот же профиль, те же
+// куки, логин есть). Эталонному пути подписи (SCRP/pluginflow.go) нужна именно
+// она: на вкладке монитора список «На подпись» рендерится пустым — замер
+// 27.12.2026: href …/carrier/sign/waybill, [data-tid="WaybillNumber"] = 0, при
+// 9 строках в свежей вкладке того же профиля; на вкладку монитора навешаны
+// сетевые оверрайды сессии (cache disabled, blocked URLs, fetch interception).
+func (b *Browser) NewSignTab() (context.Context, context.CancelFunc, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.ctx == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return ctx, cancel, fmt.Errorf("chromedp: браузер не поднят")
+	}
+	ctx, cancel := chromedp.NewContext(b.ctx)
+	return ctx, cancel, nil
+}
+
 func (b *Browser) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()

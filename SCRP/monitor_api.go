@@ -854,15 +854,27 @@ func MonitorAPI(browser *Browser, cfg Config, tel *TelegramClient, cmdCh <-chan 
 		if cfg.PluginSign != "" && !pluginSignDone {
 			pluginSignDone = true
 			log.Printf("PluginFlow: запускаю эталонную подпись %s (наблюдение %ds)", cfg.PluginSign, cfg.PluginSignWatch)
-			if err := pfInstallHook(ctx); err != nil {
+			// Отдельная вкладка: на вкладке монитора список «На подпись» пуст
+			// (см. Browser.NewSignTab), а эталон всегда работает со своей.
+			// signCtx — только для эталонного пути: ctx сессии монитора не
+			// подменяем, иначе после закрытия вкладки монитор остался бы на
+			// снятом контексте.
+			signCtx, signCancel := ctx, func() {}
+			if tabCtx, tabCancel, terr := browser.NewSignTab(); terr != nil {
+				log.Printf("PluginFlow: вкладка не поднята, работаю на вкладке монитора: %v", terr)
+			} else {
+				signCtx, signCancel = tabCtx, tabCancel
+			}
+			if err := pfInstallHook(signCtx); err != nil {
 				log.Printf("PluginFlow: хук на новые документы: %v", err)
 			}
-			if err := pfSignFlow(ctx, cfg.PluginSign, cfg.PluginSignWatch); err != nil {
+			if err := pfSignFlow(signCtx, cfg.PluginSign, cfg.PluginSignWatch); err != nil {
 				log.Printf("PluginFlow: %s: %v", cfg.PluginSign, err)
 				if tel != nil {
 					tel.Sendf("⚠️ PluginFlow %s: %v", cfg.PluginSign, err)
 				}
 			}
+			signCancel()
 			log.Printf("PluginFlow: эталонный путь для %s завершён", cfg.PluginSign)
 		}
 		return nil
