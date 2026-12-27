@@ -12,8 +12,40 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/fetch"
+	cdppage "github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 )
+
+// keepTabActive держит вкладку активной (Page.bringToFront раз в 2 с) до конца
+// ctx (или вызова returned stop). Браузер поднимает свою стартовую вкладку
+// about:blank активной, рабочая вкладка живёт в document.hidden=true, а
+// крипто-виджет PlatformCrypto.Widget грузится лениво только в видимой вкладке:
+// без этого в сервисе не запрашивался ни один файл бандла виджета, не было ни
+// metrika track-event?c=sign, ни iron/signature/hashes, ни crypto.signHash, и
+// подпись висела на «Готовим документ» (27.12.2026).
+func keepTabActive(ctx context.Context) (stop func()) {
+	done := make(chan struct{})
+	var once sync.Once
+	go func() {
+		t := time.NewTicker(2 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				c, cancel := context.WithTimeout(ctx, 2*time.Second)
+				if err := chromedp.Run(c, cdppage.BringToFront()); err != nil {
+					log.Printf("keepTabActive: %v", err)
+				}
+				cancel()
+			}
+		}
+	}()
+	return func() { once.Do(func() { close(done) }) }
+}
 
 type apiDriver struct {
 	Phone      string `json:"phone"`
@@ -826,9 +858,6 @@ func MonitorAPI(browser *Browser, cfg Config, tel *TelegramClient, cmdCh <-chan 
 	var cs *captureState
 	sessionStartedAt := time.Now()
 	restartCount := 0
-	// Эталонная подпись одной накладные (PLUGIN_SIGN) выполняется один раз за
-	// запуск процесса, а не на каждом перезапуске сессии.
-	pluginSignDone := false
 
 	// startSession создает новую сессию, инициализирует и включает fetch-перехват.
 	// captureState создаётся заново на каждую сессию: RequestID из старой
@@ -842,41 +871,17 @@ func MonitorAPI(browser *Browser, cfg Config, tel *TelegramClient, cmdCh <-chan 
 		}
 		cs = startTransportationsCapture(ctx)
 		sessionStartedAt = time.Now()
+		// Вкладка монитора тоже обязана быть видимой: PlatformCrypto.Widget
+		// грузится лениво только в document.visible (27.12.2026 — та же причина,
+		// по которой подпись висела на «Готовим документ»). Цикл останавливается
+		// по ctx.Done() закрытой сессии; пока PLUGIN_SIGN пуст, второго
+		// keepTabActive на вкладке эталонной подписи нет и конфликта нет.
+		_ = keepTabActive(ctx)
 		// Проверка Контур.Плагина до первой попытки подписи (шаг 0 из pluginsetup):
 		// если страница не получает ответ на crypto.getCryptoProviders, подпись
 		// гарантированно упрётся в «Готовим документ», и дешевле увидеть это на
 		// старте сессии, чем через 12 минут таймаута попытки.
 		logPluginDiagnosic(ctx, tel, "startSession")
-
-		// «Просто подпись» ровно тем кодом, которым подписывает pluginsetup:
-		// SCRP/pluginflow.go перенесён из cmd/pluginsetup/main.go без изменений
-		// логики. Один раз за процесс, сразу после проверки плагина.
-		if cfg.PluginSign != "" && !pluginSignDone {
-			pluginSignDone = true
-			log.Printf("PluginFlow: запускаю эталонную подпись %s (наблюдение %ds)", cfg.PluginSign, cfg.PluginSignWatch)
-			// Отдельная вкладка: на вкладке монитора список «На подпись» пуст
-			// (см. Browser.NewSignTab), а эталон всегда работает со своей.
-			// signCtx — только для эталонного пути: ctx сессии монитора не
-			// подменяем, иначе после закрытия вкладки монитор остался бы на
-			// снятом контексте.
-			signCtx, signCancel := ctx, func() {}
-			if tabCtx, tabCancel, terr := browser.NewSignTab(); terr != nil {
-				log.Printf("PluginFlow: вкладка не поднята, работаю на вкладке монитора: %v", terr)
-			} else {
-				signCtx, signCancel = tabCtx, tabCancel
-			}
-			if err := pfInstallHook(signCtx); err != nil {
-				log.Printf("PluginFlow: хук на новые документы: %v", err)
-			}
-			if err := pfSignFlow(signCtx, cfg.PluginSign, cfg.PluginSignWatch); err != nil {
-				log.Printf("PluginFlow: %s: %v", cfg.PluginSign, err)
-				if tel != nil {
-					tel.Sendf("⚠️ PluginFlow %s: %v", cfg.PluginSign, err)
-				}
-			}
-			signCancel()
-			log.Printf("PluginFlow: эталонный путь для %s завершён", cfg.PluginSign)
-		}
 		return nil
 	}
 
@@ -1178,16 +1183,7 @@ func MonitorAPI(browser *Browser, cfg Config, tel *TelegramClient, cmdCh <-chan 
 		// Если AutoSign изменился через cmdCh во время
 		// предыдущего обхода, новое значение будет применено
 		// именно здесь, на следующем обходе.
-		// Тестовый режим PLUGIN_SIGN: обычный монитор подпись НЕ запускает. Замер
-		// 27.12.2026: пока эталонный путь ждал результат, signAllAPI в другой
-		// вкладке того же браузера лез подписывать тот же документ, и эталонный
-		// путь намертво оставался на «Готовим документ» (0 запросов к
-		// crypto-signing); тот же код, запущенный отдельным процессом эксклюзивно,
-		// подписывает обе накладные. Снимается пустым PLUGIN_SIGN.
-		if cfg.PluginSign != "" && len(todo) > 0 {
-			log.Printf("MonitorAPI: обычную подпись приостановлена (PLUGIN_SIGN=%s — подписывает только эталонный путь)", cfg.PluginSign)
-		}
-		if autoSign && len(todo) > 0 && cfg.PluginSign == "" {
+		if autoSign && len(todo) > 0 {
 			if err := signAllAPI(
 				ctx,
 				cs,
