@@ -61,11 +61,26 @@ func SignOnce(cfg Config, tel *TelegramClient) error {
 	if err != nil {
 		return fmt.Errorf("список накладных: %w", err)
 	}
-	number := ""
-	for _, n := range notes {
-		if n.Number != "" {
-			number = n.Number
-			break
+	// PLUGIN_SIGN задаёт конкретную накладную (для проверок); пусто — первая из
+	// списка, как просил заказчик.
+	number := cfg.PluginSign
+	if number != "" {
+		found := false
+		for _, n := range notes {
+			if n.Number == number {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("накладной %s нет в списке «На подпись»", number)
+		}
+	} else {
+		for _, n := range notes {
+			if n.Number != "" {
+				number = n.Number
+				break
+			}
 		}
 	}
 	if number == "" {
