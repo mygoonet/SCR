@@ -1,10 +1,12 @@
 package SCRP
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"time"
 
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 )
 
@@ -28,6 +30,22 @@ func SignOnce(cfg Config, tel *TelegramClient) error {
 		return fmt.Errorf("init session: %w", err)
 	}
 	logPluginDiagnosic(ctx, tel, "SignOnce")
+
+	// initSession навешивает на вкладку сетевые оверрайды (SetCacheDisabled(true)
+	// и SetBlockedURLs sentry/tp). В эталонном прогоне cmd/pluginsetup на вкладке
+	// их нет вовсе — это единственная CDP-разница, оставшаяся после того, как
+	// сравняны флаги Chrome, манифесты NMH, окружение процесса и сам путь подписи.
+	// Снимаем оба, чтобы вкладка стала как у эталона.
+	if err := chromedp.Run(ctx, chromedp.ActionFunc(func(c context.Context) error {
+		if err := network.SetCacheDisabled(false).Do(c); err != nil {
+			return err
+		}
+		return network.SetBlockedURLs().WithURLPatterns([]*network.BlockPattern{}).Do(c)
+	})); err != nil {
+		log.Printf("SignOnce: не удалось снять сетевые оверрайды: %v", err)
+	} else {
+		log.Println("SignOnce: сетевые оверрайды вкладки сняты (как в эталоне)")
+	}
 
 	// Список «На подпись»: box-selection → «Перевозчик» → <org>/carrier (замер
 	// 27.12.2026: <org>/carrier сам открывает /carrier/sign/waybill, где лежат
