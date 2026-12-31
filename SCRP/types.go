@@ -59,13 +59,7 @@ func ConfigFromEnv() Config {
 		WebAddr:       os.Getenv("WEB_ADDR"),
 	}
 
-	// Если env не задан — берём зашитые дефолты (Telegram включён).
-	if cfg.TelegramToken == "" {
-		cfg.TelegramToken = "6982250387:AAEISBwLw2ZhYcrs2cVvZOvtqY7CoJlo0RY"
-	}
-	if cfg.TelegramChat == "" {
-		cfg.TelegramChat = "69502589"
-	}
+	// Токен/чат только из env (TG_TOKEN/TG_CHAT): если не заданы — Telegram выключен.
 	if cfg.WebAddr == "" {
 		cfg.WebAddr = ":2000"
 	}
