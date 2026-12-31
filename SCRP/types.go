@@ -61,7 +61,7 @@ func ConfigFromEnv() Config {
 
 	// Если env не задан — берём зашитые дефолты (Telegram включён).
 	if cfg.TelegramToken == "" {
-		cfg.TelegramToken = "6982250387:AAGgiIKtjgm0p-ysdo5rDXKxdkvSxlczMfg"
+		cfg.TelegramToken = "6982250387:AAEISBwLw2ZhYcrs2cVvZOvtqY7CoJlo0RY"
 	}
 	if cfg.TelegramChat == "" {
 		cfg.TelegramChat = "69502589"
